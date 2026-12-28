@@ -38,8 +38,9 @@ in a saved CVBS view does not recover settings from before the restart.
 A higher CPU clock can give faster updates; CVBS never changes it automatically.
 The latest bounded-recovery build has been tested with the same noisy PAL camera
 at 200, 250, 280 and 360 MHz. The user reports stable colour at all four and more
-than 10 FPS at 280/140 MHz. CH2 was confirmed working after matching its range to CH1; the new combined
-setup still needs hardware validation.
+than 10 FPS at 280/140 MHz. CH2 was confirmed working after matching its range to CH1; the combined SETUP2
+setup was also confirmed working. The v0.24.7 integration
+and F2 shortcut are awaiting hardware validation.
 
 Enabling both inputs splits the record budget and changes the acquisition plan.
 At the recommended timebase this can lower the per-channel sample rate below the
@@ -90,8 +91,8 @@ Longer record remains the recommendation for complete timing information.
 PAL greyscale/colour, source loss/reconnection, Off/HQ/Fast, view switching and
 saved-view restart have been exercised on a ZT703S with a live 625/50 CCTV camera.
 NTSC-M, 240p/288p and the new short-record handling have host-side coverage, not
-new physical-source tests. A locally held 22.5 MS/s PAL failure record also produced a partial mono or
-colour preview; camera recordings are not distributed with this branch.
+new physical-source tests. A locally held 22.5 MS/s PAL failure record also
+produced a partial mono or colour preview; camera recordings are not distributed with this branch.
 The picture below is a camera view of a hand-held printed Test Card F, not a
 calibrated video generator. Its frame-rate reading is illustrative.
 

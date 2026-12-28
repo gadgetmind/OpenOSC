@@ -1,5 +1,57 @@
 # OpenOSC<a href="https://github.com/bve/OpenOSC/releases"><img src="https://github.com/bve/OpenOSC/raw/refs/tags/download-badges/downloads-total.svg" alt="Total release downloads" align="absmiddle" hspace="8"></a>
 
+## CVBS diagnostic preview — based on OpenOSC v0.24.7
+
+This is an experimental branch maintained in **gadgetmind/OpenOSC** for community
+feedback and hardware testing. It adds a built-in CVBS picture view to upstream
+v0.24.7; it is not an official OpenOSC release. Upstream's plugin support remains
+available. Thanks to the OpenOSC contributors, and to Nikonist: the capture and
+shared-memory approach builds on the EYE view.
+
+**[Download the English-only ZT703S firmware](https://github.com/gadgetmind/OpenOSC/releases/tag/cvbs-v0.24.7-20261228)** ·
+**[CVBS setup, controls and limitations](docs/CVBS_VIEW.md)**
+
+The pre-built `.OSC` uses the stock DMM fonts, without B612. Copy it to
+`/openosc/UPDATE` and install through OpenOSC Recovery. Only a ZT703S application
+image is supplied; no Recovery or wireless-module update is included. The OSC is
+**1,586,452 bytes (1,549.3 KiB)**; its SHA-256 checksum is supplied with the download.
+
+- **Analyze → Display → View → CVBS** opens setup. Select CH1/CH2 and
+  Auto/PAL/NTSC, then **Enable**. The same route reopens it with **Apply**.
+- Enable/Apply selects one input, 1X, 500 mV/div, 500 µs/div, 512K points and
+  **Longer record**. The previous two memory settings are restored when leaving
+  CVBS during that powered session, unless manually changed afterwards.
+- **F2** cycles Auto/PAL/NTSC; **F3** cycles Fast/Off/HQ. The short power/REL press
+  cycles video readouts. HOLD freezes the capture.
+- PAL and NTSC-M colour, greyscale, short-record previews and 240p/288p timing
+  are supported. SECAM and other colour variants are not implemented.
+
+A live 625/50 PAL camera has been tested on a ZT703S, including CH1/CH2, colour
+recovery and the SETUP2 interface. The v0.24.7 integration and latest F2 shortcut
+still need on-device testing. NTSC-M, progressive timing and marginal-signal
+cases have synthetic regression coverage; they are not claimed as hardware-tested.
+The public tests generate their own samples and contain no private camera captures.
+The illustrated Test Card F is a previously shared camera view of a printed card.
+
+For useful feedback, please report the firmware filename, scope model, CPU/ADC
+clock, source format, selected input, acquisition settings and what failed. Try
+source disconnection/reconnection, colour-system cycling, returning to Y-T/EYE,
+and memory-setting restoration. Use non-personal test patterns for any shared
+screenshots or recordings.
+
+Validation for this integration: 69 host regression cases passed, the i18n check
+passed, and the host UI suite passed in all 13 supported locales. The firmware
+image itself is English-only.
+
+To reproduce the supplied build:
+
+```sh
+OPENOSC_RELEASE_LANGUAGE=en pio run -e firmware
+```
+
+Upstream project information follows.
+
+
 <p align="center">
   <a href="https://trendoday.com/github/repo/bve/openosc"><picture>
     <source media="(max-width: 540px) and (prefers-color-scheme: dark)" srcset="https://trendoday.com/badge/github/repo/bve/openosc.svg?theme=dark" width="250">
@@ -42,6 +94,7 @@ Open-source firmware for the **ZT703S** and **ZT706S** handheld oscilloscope mul
 | [Protocol decoders](https://github.com/bve/OpenOSC/wiki/Protocol-Decoders) | Inspect buses including UART, CAN FD, I²C, I3C, SMBus, SWD and cJTAG. Export events to CSV. |
 | [Multimeter](https://github.com/bve/OpenOSC/wiki/Multimeter) | Measure temperature, charge, 4–20 mA loops and current with a [clamp](docs/DMM_CURRENT_CLAMP.md). [Check parts against limits](docs/DMM_QC_CHECK.md), record readings and review sessions on the device. |
 | [Signal generator](https://github.com/bve/OpenOSC/wiki/Signal-Generator) | Generate standard waveforms, play a custom sample table or [clone a signal from Scope](docs/WAVEFORM_CLONE.md). |
+| [Plugins](https://github.com/bve/OpenOSC/wiki/Plugins) | Load a DMM conversion, a Scope view or a generator waveform from SPI Flash under **Settings → Plugins**. Current STM32 and GD32H737 builds use the same files. See [device support and the C guide](docs/PLUGINS.md) or try the [SDK examples](sdk/plugins/examples). |
 | [Remote control](https://github.com/bve/OpenOSC/wiki/USB-and-Remote-Mode) | Use [SCPI](https://github.com/bve/OpenOSC/wiki/SCPI-Reference) and [client apps](https://github.com/bve/OpenOSC/wiki/Third-Party-Applications) over USB or an optional [ESP32-C3 or ESP32-S3](https://github.com/bve/OpenOSC/wiki/Mod-ESP32-C3-Wireless-Module). |
 
 [Where settings moved](https://github.com/bve/OpenOSC/wiki/Menu-Map#moved-settings) · [Compare stable and pre-release features](https://github.com/bve/OpenOSC/wiki/Releases-and-Versioning)
@@ -67,7 +120,7 @@ OpenOSC keeps the factory bootloader and factory calibration intact. [Return to 
 
 ## Building
 
-Run `pio run` from the repository root with [PlatformIO](https://platformio.org/). See [Building](https://github.com/bve/OpenOSC/wiki/Building) for targets and outputs, [Translating](docs/TRANSLATING.md) for languages and [Architecture](https://github.com/bve/OpenOSC/wiki/Architecture-Overview) for the source layout.
+Run `OPENOSC_RELEASE_LANGUAGE=en pio run -e firmware` from the repository root with [PlatformIO](https://platformio.org/). See [Building](https://github.com/bve/OpenOSC/wiki/Building) for targets and outputs, [Translating](docs/TRANSLATING.md) for languages and [Architecture](https://github.com/bve/OpenOSC/wiki/Architecture-Overview) for the source layout. The first application build needs internet access to download the [plugin engine](vendor/wamr/README.md).
 
 ## Contributing
 
