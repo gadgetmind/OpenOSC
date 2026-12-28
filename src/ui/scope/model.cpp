@@ -52,6 +52,10 @@ bool Model::configure(const Options &options) {
         new (&spectrum_.videoMix) scope::VideoMixScratch;
         cvbs_poc::reset();
     }
+    if (options.mode == Mode::Cvbs) {
+        cvbs_poc::source(scope::Channel(options.cvbsChannel));
+        cvbs_poc::system(cvbs_colour::System(options.cvbsSystem));
+    }
     // The waterfall's rows follow its own settings alone: a trace's scale, the held time/div or the
     // persistence leave them (GitHub #571). Another view clears them with the trails.
     if (options_.mode == Mode::Waterfall && options.mode == Mode::Waterfall) {
@@ -217,6 +221,8 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     if (options_.mode == Mode::XY) success = projectXY(frame);
     else if (options_.mode == Mode::Eye) success = projectEye(frame, fresh, now);
     else if (options_.mode == Mode::Cvbs) {
+        cvbs_poc::source(scope::Channel(options_.cvbsChannel));
+        cvbs_poc::system(cvbs_colour::System(options_.cvbsSystem));
         if (fresh || !cvbs_poc::valid()) cvbs_poc::decode(frame, storage_.persistence.bytes(), storage_.persistence.byteCount(), &spectrum_.videoLine, &spectrum_.videoMix);
     }
     else if (storage_.persistence.phosphor()) success = projectPhosphor(frame, fresh, now, cache);

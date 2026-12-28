@@ -57,6 +57,9 @@ bool legacyTriggerPosition(JsonObjectConst object) {
 } // namespace
 bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
     auto o = output;
+    uint8_t cvbsSystem=0;
+    uint8_t cvbsChannel=0; // Older themes default to CH1.
+    bool triggerLinesOnFocus=false;
     o.spectrum.fullRate = false; // An older plot without fft.full_rate uses whole-record decimation.
     o.spectrum.averages = 1;     // GitHub #335: written only when on; a plot without it has FFT averages Off.
     o.spectrum.thd = false;
@@ -71,14 +74,14 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
     static_assert(sizeof modes / sizeof *modes == unsigned(plot::Mode::Eye) + 1, "Every view has its name");
     static constexpr const char *grids[] = {"full", "major", "axes", "none"};
     static constexpr const char *reductions[]={"peak","mean","auto"}, *interpolations[]={"linear","sinc","spline"};
-    if (!choice(object, "mode", o.mode, modes) || !choice(object, "style", o.style, styles) ||
+    if (!integer(object,"cvbs_system",cvbsSystem) || cvbsSystem > 2 || !integer(object, "cvbs_channel", cvbsChannel) || cvbsChannel > 1 || !choice(object, "mode", o.mode, modes) || !choice(object, "style", o.style, styles) ||
         !choice(object, "grid", o.grid, grids) || !choice(object, "math", o.math, MathNames) ||
         !choice(object,"reduction",o.reduction,reductions) || !choice(object,"interpolation",o.interpolation,interpolations) ||
         !integer(object, "zoom", o.zoom) || !integer(object, "zoom_out", o.zoomOut) || !pan(object, o.panPpb) ||
         !choice(object, "delay_label", o.delayLabel, DelayLabels) || !legacyTriggerPosition(object) ||
         !integer(object, "persistence_ms", o.persistenceMs) || !integer(object, "averaging", o.averaging) ||
         !flag(object, "lock_trigger", o.lockTrigger) || !flag(object, "show_trigger", o.showTrigger) ||
-        !flag(object, "trigger_lines_on_focus", o.triggerLinesOnFocus) ||
+        !flag(object, "trigger_lines_on_focus", triggerLinesOnFocus) ||
         !flag(object, "show_zero", o.showZero) || !flag(object, "glow", o.glow) ||
         !flag(object, "peak_hold", o.peakHold) || !flag(object, "show_scale", o.showScale) ||
         !integer(object, "grid_brightness", o.gridBrightness) || // GitHub #86: absent in older themes (100).
@@ -199,6 +202,9 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
             !integer(input, "b_x", c.xB) || !integer(input, "a_y", c.yA) || !integer(input, "b_y", c.yB))
             return false;
     }
+    o.cvbsChannel=cvbsChannel;
+    o.cvbsSystem=cvbsSystem;
+    o.triggerLinesOnFocus=triggerLinesOnFocus;
     if (!o.valid())
         return false;
     output = o;

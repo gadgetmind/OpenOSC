@@ -343,6 +343,17 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
         else triggerModeStep(now);
         return;
     }
+    if ((keys & Keypad::F2) && view_.waveform().options().mode == plot::Mode::Cvbs) {
+        if (!(repeated & Keypad::F2)) {
+            auto options = view_.waveform().options();
+            options.cvbsSystem = (options.cvbsSystem + 1) % 3;
+            view_.waveform().configure(options);
+            queuePlotSave(now); // The same saved choice as the CVBS setup screen.
+            dataRefresh_ = true; // Re-decode the held record too; acquisition stays unchanged.
+            setScopeFocus(focus_);
+        }
+        return;
+    }
     if (keys & Keypad::Menu) { // Zoom & Pan: the menu of the card it came from.
         const auto card = focus_ == plot::Focus::Zoom ? zoomReturn_ : focus_;
         beginScopeMenu(); // Back from its first level: the waveform.

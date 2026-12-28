@@ -32,6 +32,17 @@ void ApplicationController::plotKeys(uint32_t keys, uint32_t now, bool fine) {
         view_.properties(list, navigator_);
         return;
     }
+    // Taking the current choice normally does nothing. CVBS also uses that explicit
+    // MENU selection to reopen setup; cancelling or choosing another View still follows
+    // the normal navigator path. Opening the choice list alone must not open setup.
+    if ((keys & Keypad::Menu) && !navigator_.backPressed(keys) &&
+        navigator_.mode() == ui::PropertyNavigator::Mode::Choice &&
+        list.row(navigator_.row()) == plot::Controls::View &&
+        plotControls_.options.mode == plot::Mode::Cvbs &&
+        navigator_.draft() == list.option(navigator_.row())) {
+        askCvbsSetup(plot::Controls::View);
+        return;
+    }
     if (list.listing()) { // Display's list: fields applied at once, a page opens, F2 the cursor settings, Back goes up.
         if (scopeMenuKeys(keys, now)) return;
         const auto key = fieldKeys(keys, list, now);
@@ -64,38 +75,50 @@ void ApplicationController::plotKeys(uint32_t keys, uint32_t now, bool fine) {
     }
 }
 bool ApplicationController::askCvbsSetup(unsigned row) {
-    if (row != plot::Controls::View || plotControls_.options.mode != plot::Mode::Cvbs ||
-        view_.waveform().options().mode == plot::Mode::Cvbs) return false;
-    openPanel(Panel::CvbsSetup,ui::CvbsSetup{});
+    if (row != plot::Controls::View || plotControls_.options.mode != plot::Mode::Cvbs) return false;
+    openPanel(Panel::CvbsSetup,ui::CvbsSetup{plotControls_.options,view_.waveform().options().mode==plot::Mode::Cvbs,view_.channelView()});
     return true;
 }
 void ApplicationController::cvbsSetupKeys(uint32_t keys,uint32_t now) {
     if (!keys) return;
-    ui::CvbsSetup setup;
+    ui::CvbsSetup setup(plotControls_.options,view_.waveform().options().mode==plot::Mode::Cvbs,view_.channelView());
     using Outcome=ui::PropertyNavigator::Outcome;
     const auto answer=(keys & Keypad::Mode) ? Outcome::Back : navigator_.keys(keys,setup);
-    if (answer == Outcome::Back || (answer == Outcome::Activate && navigator_.row()==2)) {
+    if (answer == Outcome::Back) {
         plotControls_.options=view_.waveform().options();
-    } else if (answer == Outcome::Activate) {
-        if (navigator_.row()==0) {
-            auto request=data_.scopeRequest(); unsigned range=0;
-            if (scope::RecordBudget::Maximum < 524288 || !scope::AnalogFrontend::rangeForMillivolts(500,range)) {
-                view_.notify(Tooltip::Unavailable,tr(TextId::CvbsRecordUnavailable),now); return;
-            }
-            request.frontend.enabled[0]=true; request.frontend.enabled[1]=false;
-            request.frontend.range[0]=range; request.probeNumerator[0]=request.probeDenominator[0]=1;
-            request.timebaseNs=500000; request.recordPoints=524288;
-            request.trigger.channel=scope::Channel::Ch1;
-            if (!applyScope(request,now,ScopeApply::StageIfHeld)) {
-                view_.notify(Tooltip::Unavailable,tr(TextId::MsgFinishDataTransferFirst),now); return;
-            }
-        }
-        panel_=Panel::Display;
-        applyDisplay(plot::Controls::View,now);
-    } else { view_.properties(setup,navigator_); return; }
-    panel_=Panel::Display;
-    navigator_.reset(plotControls_.index(plot::Controls::View));
-    view_.properties(ui::DisplayProperties(plotControls_),navigator_);
+        panel_=Panel::Display; plotControls_.listing=true; sectionDirect_=false;
+        navigator_.reset(); view_.properties(ui::DisplayProperties(plotControls_),navigator_);
+        return;
+    }
+    if (answer != Outcome::Activate || navigator_.row()!=0) { view_.properties(setup,navigator_); return; }
+    const auto before=data_.scopeRequest();
+    auto request=before; unsigned range=0;
+    if (scope::RecordBudget::Maximum < 524288 || !scope::AnalogFrontend::rangeForMillivolts(500,range)) {
+        view_.notify(Tooltip::Unavailable,tr(TextId::CvbsRecordUnavailable),now); return;
+    }
+    const unsigned source=plotControls_.options.cvbsChannel;
+    request.frontend.enabled[source]=true; request.frontend.enabled[source^1]=false;
+    request.frontend.range[source]=range; request.probeNumerator[source]=request.probeDenominator[source]=1;
+    request.timebaseNs=500000;
+    CvbsMemory::recommend(request);
+    request.trigger.channel=scope::Channel(source);
+    if (!applyScope(request,now,ScopeApply::StageIfHeld)) {
+        view_.notify(Tooltip::Unavailable,tr(TextId::MsgFinishDataTransferFirst),now); return;
+    }
+    plotControls_.channel=source;
+    cvbsMemory_.remember(before,data_.scopeRequest());
+    if (applyDisplay(plot::Controls::View,now)) closePanel();
+}
+void ApplicationController::serviceCvbsMemory(uint32_t now) {
+    if (!cvbsMemory_.pending()) return;
+    cvbsMemory_.observe(data_.scopeRequest());
+    // Observe the actual view: menu, remote and theme changes all leave through here. Opening a
+    // panel or switching to DMM does not itself change the saved Scope view.
+    if (view_.waveform().options().mode == plot::Mode::Cvbs || autoBusy() || bodeOwns() || recorder_ ||
+        shots_.busy() || recoveryPending_ || shutdown_ != Shutdown::None) return;
+    cvbsMemory_.restore(data_.scopeRequest(),[&](const ScopeRequest &request) {
+        return applyScope(request,now,ScopeApply::StageIfHeld); // HOLD keeps its captured record.
+    });
 }
 // A committed field, a view shortcut (Count), or an action row.
 // Refused, the drafts return to the view in force (the panel never shows an unapplied value).
@@ -140,6 +163,14 @@ bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuR
         view_.notify(Tooltip::Done, view_.channelView().slot(channel) ? tr(TextId::MsgCh2ReferenceCaptured) : tr(TextId::MsgCh1ReferenceCaptured), now);
         return true;
     }
+    if (row == plot::Controls::CvbsSource && plotControls_.options.mode == plot::Mode::Cvbs) {
+        const unsigned source=plotControls_.options.cvbsChannel;
+        auto request=data_.scopeRequest();
+        request.frontend.enabled[source]=true; request.frontend.enabled[source^1]=false;
+        request.trigger.channel=scope::Channel(source);
+        if (!applyScope(request,now,ScopeApply::StageIfHeld)) return refuse(tr(TextId::MsgFinishDataTransferFirst));
+        plotControls_.channel=source;
+    }
     const auto &frontend=data_.scopeRequest().frontend;
     const bool heldXy = data_.scopeHeld() && view_.waveform().options().mode == plot::Mode::XY;
     const bool ch1 = heldXy ? channelShown(0) : frontend.enabled[0];
@@ -163,6 +194,9 @@ bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuR
         plotControls_.options.cursors.channel = plotControls_.channel;
     }
     widget.configure(plotControls_.options);
+    if (plotControls_.group == plot::Controls::Group::Cvbs && plotControls_.options.mode != plot::Mode::Cvbs) {
+        plotControls_.listing=true; sectionDirect_=false; navigator_.reset();
+    }
     if (row == plot::Controls::Pan) keepHeldPan();
     selectedChannel_ = plotControls_.channel;
     plotControls_.options = widget.options(); // As the view took it (X-Y adds its own).

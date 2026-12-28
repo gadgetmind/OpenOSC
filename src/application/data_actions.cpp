@@ -130,6 +130,7 @@ bool ApplicationController::applyScope(const ScopeRequest &request, uint32_t now
         : mode == ScopeApply::StageIfHeld && data_.scopeHeld() ? data_.stageScope(request) : data_.configureScope(request);
     if (!applied) return false;
     const auto &active = data_.scopeRequest();
+    cvbsMemory_.observe(active);
     if (uiReady_ && (active.trigger.channel != previousTrigger.channel || active.trigger.mode != previousTrigger.mode))
         view_.waveform().triggerLimit(0);
     triggerFollow_.observe(triggerPlace(active));

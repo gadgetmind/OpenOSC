@@ -32,6 +32,7 @@ TextId Controls::nameId(unsigned row) const {
     case GeneratorDetails: return T::ControlsGeneratorDetails;
     case FilterDetails: return T::ControlsFilterDetails;
     case Channel: return T::Channel;
+    case CvbsSource: return T::CvbsSource;
     case View: return T::ControlsView;
     case TraceStyle: return T::ScopeTraceStyle;
     case GridStyle: return T::ControlsGrid;
@@ -105,7 +106,7 @@ unsigned Controls::choices(unsigned row) const {
     case FftThd: return 1 + scope::SpectrumDistortions; // Off, then each readout.
     case FftSource: return 1U + enabled[0] + enabled[1];
     case View: return unsigned(Mode::Cvbs) + 1;
-    case EyeChannel: return 2;
+    case CvbsSource: case EyeChannel: return 2;
     case EyeClockSource: return unsigned(EyeClock::Count);
     case EyeBitRate: return EyeOptions::RateCount;
     case EyeThreshold: return EyeOptions::ThresholdCount;
@@ -133,6 +134,7 @@ unsigned Controls::choice(unsigned row) const {
     switch (row) {
     case Section: return unsigned(group);
     case Channel: return channel;
+    case CvbsSource: return options.cvbsChannel;
     case View: return unsigned(o.mode);
     case TraceStyle: return unsigned(o.style);
     case GridStyle: return unsigned(o.grid);
@@ -200,7 +202,7 @@ void Controls::choiceName(unsigned row, unsigned i, char *text, size_t capacity)
     const auto take = [&](const T *names, unsigned n) { i18n::copy(text, capacity, i < n ? names[i] : T::Count); };
     switch (row) {
     case Section: i18n::copy(text, capacity, groupId(i)); break;
-    case Channel: std::snprintf(text, capacity, "CH%u", view.number(i)); break;
+    case CvbsSource: case Channel: std::snprintf(text, capacity, "CH%u", view.number(i)); break;
     case FftSource:
         if (i && i < choices(row)) std::snprintf(text, capacity, "CH%u", view.number(fftInput(i)));
         else i18n::copy(text, capacity, i ? T::Count : T::Off);

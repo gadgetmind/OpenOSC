@@ -323,9 +323,11 @@ void ScopeFooter::cvbsPage() {
     look(0,&color); look(1,&color);
     if (pages_.cvbsPage() == 1) {
         const char *mode=locked && signal.measured ?
-            (signal.rasterLines==625 ? "625/50" : signal.rasterLines==525 ? "525/60" : tr(TextId::Unknown)) : tr(TextId::Unknown);
-        const char *scan=locked && signal.measured && signal.interlaced ?
-            tr(TextId::VideoInterlaced,i18n::Variant::Short) : tr(TextId::Unknown);
+            (signal.rasterLines==625 ? "625/50" : signal.rasterLines==525 ? "525/60" :
+             signal.progressive ? (signal.rasterLines<300 ? "240p" : "288p") : tr(TextId::Unknown)) : tr(TextId::Unknown);
+        const char *scan=locked && signal.measured ? (signal.interlaced ?
+            tr(TextId::VideoInterlaced,i18n::Variant::Short) : signal.progressive ?
+            tr(TextId::VideoProgressive,i18n::Variant::Short) : tr(TextId::Unknown)) : tr(TextId::Unknown);
         panels_[0].add(0,tr(TextId::Mode),color,11); panels_[0].add(40,mode,color,11);
         panels_[1].add(0,tr(TextId::VideoScan,i18n::Variant::Short),color,11); panels_[1].add(40,scan,color,11);
         return;
@@ -336,11 +338,12 @@ void ScopeFooter::cvbsPage() {
     const char *system=locked && signal.system==System::Pal ? "PAL" :
                        locked && signal.system==System::Ntsc ? "NTSC" : "CVBS";
     panels_[0].add(0,system,color);
-    panels_[0].add(40,locked ? tr(TextId::Locked) : tr(TextId::NoData),color,11);
+    panels_[0].add(40,locked ? (signal.partial ? tr(TextId::CvbsPartial,i18n::Variant::Short) :
+        tr(TextId::Locked)) : tr(TextId::NoData),color,11);
     char line[24]="--", field[24]="--";
     if (locked && signal.measured) {
         plot::Format::quantity(signal.lineHz,"Hz",line,sizeof line,3);
-        plot::Format::quantity(signal.fieldMilliHz/1000.0,"Hz",field,sizeof field,3);
+        if (signal.fieldMilliHz) plot::Format::quantity(signal.fieldMilliHz/1000.0,"Hz",field,sizeof field,3);
     }
     panels_[1].add(0,"H",color); panels_[1].add(12,line,color,11);
     panels_[1].add(Layout::CellWidth,"V~",color); panels_[1].add(Layout::CellWidth+18,field,color,11);

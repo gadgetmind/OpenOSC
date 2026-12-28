@@ -18,12 +18,13 @@ constexpr uint8_t rows[][9] = {
     {Controls::CounterSource, Controls::CounterAverage, Controls::CounterDecimals, Controls::CounterPpm, Controls::CounterEstimate,
      Controls::CounterTimed},
     {Controls::EyeChannel, Controls::EyeClockSource, Controls::EyeBitRate, Controls::EyeThreshold, Controls::EyeWindow,
-     Controls::EyeMask, Controls::EyeFrame, Controls::EyeHistory, Controls::Clear}
+     Controls::EyeMask, Controls::EyeFrame, Controls::EyeHistory, Controls::Clear},
+    {Controls::View, Controls::CvbsSource}
 };
-constexpr unsigned counts[] = {6, 6, 4, 5, 5, 7, 8, 4, 6, 9}; // MATH: its rows by operation (mathRows).
+constexpr unsigned counts[] = {6, 6, 4, 5, 5, 7, 8, 4, 6, 9, 2}; // MATH: its rows by operation (mathRows).
 constexpr TextId names[] = {TextId::ControlsView, TextId::ControlsTrace, TextId::ControlsGrid, TextId::Count, TextId::ScopeZoomAndPan,
                             TextId::AnalyzeSpectrumSettings, TextId::ShortcutCursorSettings, TextId::ControlsHistory, TextId::ControlsCounter,
-                            TextId::EyeSettings};
+                            TextId::EyeSettings, TextId::CvbsSettings};
 static_assert(sizeof counts / sizeof *counts == unsigned(Controls::Group::Count) && sizeof names / sizeof *names == unsigned(Controls::Group::Count));
 }
 TextId Controls::groupId(unsigned g) { return g < unsigned(Group::Count) ? names[g] : TextId::Count; }

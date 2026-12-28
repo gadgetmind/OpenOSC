@@ -29,6 +29,7 @@
 #include "openosc/ui/editors/scope_actions.hpp"
 #include "openosc/ui/editors/cvbs_setup.hpp"
 #include "openosc/ui/scope/cvbs_poc.hpp"
+#include "../test_cvbs_poc/timing_fixture.hpp"
 #include "openosc/ui/editors/waveform_clone_properties.hpp"
 #include "openosc/ui/scope/display_properties.hpp"
 #include "openosc/ui/editors/meter_current_loop_properties.hpp"
@@ -1097,6 +1098,37 @@ bool eyeView(ApplicationView &view, lv_display_t *display, const Theme &theme, c
         controls.value(controls.row(i), value, sizeof value);
         if (!value[0] && controls.row(i) != plot::Controls::Clear) fail("an eye row has no value");
     }
+    controls.options.mode=plot::Mode::Cvbs;
+    controls.open(plot::Controls::CvbsSource);
+    if(controls.group!=plot::Controls::Group::Cvbs || controls.count()!=2 || controls.row(0)!=plot::Controls::View)
+        fail("CVBS page must contain View and Source");
+    controls.adjust(plot::Controls::CvbsSource,1);
+    if(controls.options.cvbsChannel!=1) fail("CVBS source did not select CH2");
+    char sourceName[16];
+    controls.view.swapped=true;
+    controls.choiceName(plot::Controls::CvbsSource,1,sourceName,sizeof sourceName);
+    if(std::strcmp(sourceName,"CH1")) fail("CVBS source must respect swapped display labels");
+    controls.view.swapped=false;
+    {
+        plot::Options applied; applied.mode=plot::Mode::Cvbs;
+        auto draft=applied;
+        ui::CvbsSetup setup(draft);
+        if(setup.nameId(0)!=TextId::CvbsEnable || !setup.noticeAfterRows()) fail("CVBS Enable must precede its settings notice");
+        if(!setup.choose(1,1) || !setup.choose(2,2) || draft.cvbsChannel!=1 || draft.cvbsSystem!=2)
+            fail("CVBS setup choices did not edit the draft");
+        if(applied.cvbsChannel || applied.cvbsSystem) fail("CVBS drafts changed applied options");
+        if(setup.choose(1,2) || setup.choose(2,3)) fail("CVBS setup accepted invalid choices");
+        if(ui::CvbsSetup(draft,true).nameId(0)!=TextId::CvbsApply) fail("CVBS reopen needs Apply");
+        if(ui::ScopeActions(applied).nameId(ui::ScopeActions::Display)!=TextId::AnalyzeDisplay)
+            fail("CVBS must not rename Analyze Display");
+        controls.options=applied; controls.listing=true;
+        ui::DisplayProperties displayList(controls);
+        const unsigned count=displayList.count();
+        if(count!=12 || displayList.row(0)!=plot::Controls::View)
+            fail("Display must retain its View entry without a separate CVBS setup row");
+        controls.options.mode=plot::Mode::Time;
+        if(displayList.count()!=count) fail("Display entries must not change with View");
+    }
     // The experimental CVBS view borrows the same bitmap: leaving it must still allow Eye to fold.
     options.mode = plot::Mode::Cvbs;
     widget.configure(options);
@@ -1106,7 +1138,17 @@ bool eyeView(ApplicationView &view, lv_display_t *display, const Theme &theme, c
     lv_refr_now(display);
     if (std::strcmp(lv_label_get_text(view.softKeys().value(3)), "CVBS") != 0)
         fail("CVBS Analyze card label missing");
-    if (!std::strchr(ui::CvbsSetup{}.notice(), '\n'))
+    for (unsigned system=0; system<3; ++system) {
+        options.cvbsSystem=system;
+        widget.configure(options);
+        view.capture(scope::FrameView(m, record.banks, record.words.size()), false, 0, DataStatus::Ok);
+        lv_obj_invalidate(lv_screen_active()); lv_refr_now(display);
+        const char *expected=system==0 ? tr(TextId::Auto) : system==1 ? "PAL" : "NTSC";
+        if (std::strcmp(lv_label_get_text(view.softKeys().value(1)),expected))
+            fail("CVBS F2 must show the saved colour system choice");
+    }
+    options.cvbsSystem=0; widget.configure(options);
+    if (!std::strchr(ui::CvbsSetup{options}.notice(), '\n'))
         fail("CVBS setup notice lacks the recommended-settings line break");
     for(auto quality:{plot::cvbs_poc::ColourMode::High,plot::cvbs_poc::ColourMode::Fast}) {
         plot::cvbs_poc::colourMode(quality);
@@ -1606,7 +1648,46 @@ int main(int argc, char **argv) {
             eyeControls.open(plot::Controls::EyeClockSource);
             panel("display-eye", ui::DisplayProperties(eyeControls));
         }
-        panel("cvbs-setup", ui::CvbsSetup{});
+        {
+            plot::Options draft;
+            draft.mode=plot::Mode::Cvbs;
+            panel("cvbs-setup",ui::CvbsSetup{draft});
+            draft.cvbsChannel=1; draft.cvbsSystem=1;
+            panel("cvbs-apply",ui::CvbsSetup{draft,true});
+        }
+        {
+            plot::Controls cvbsControls;
+            cvbsControls.options.mode=plot::Mode::Cvbs;
+            cvbsControls.options.cvbsChannel=1;
+            cvbsControls.open(plot::Controls::CvbsSource);
+            panel("display-cvbs",ui::DisplayProperties(cvbsControls));
+        }
+        // Real CVBS readouts in every locale: confirmed 240p/288p and a partial
+        // capture whose H is measured but whose V rate and scan stay unknown.
+        for (unsigned length : {262u,312u,0u}) {
+            fresh();
+            begin(length==262 ? "cvbs-240p" : length==312 ? "cvbs-288p" : "cvbs-partial");
+            view.measurement(state);
+            auto shown=view.waveform().options(); shown.mode=plot::Mode::Cvbs;
+            view.waveform().configure(shown);
+            const double line=length==262 ? 1001.0/15750000 : 64e-6;
+            const auto words=video_fixture::make(10000000,length ? 524288 : 220000,line,length,
+                length ? .001 : -.001,video_fixture::Picture::Bar);
+            auto m=metadata;
+            m.samples=m.ring=words.size(); m.origin=0; m.layout=scope::Layout::Linear;
+            m.samplesPerSecond={10000000,1}; m.timebaseNs=500000;
+            m.channels[0].enabled=true; m.channels[1].enabled=false;
+            m.clearTrigger();
+            const uint16_t *input[]{words.data(),nullptr,nullptr,nullptr};
+            plot::cvbs_poc::colourMode(plot::cvbs_poc::ColourMode::Off);
+            plot::cvbs_poc::reset();
+            for (unsigned n=0;n<3;++n,++m.sequence)
+                view.capture(scope::FrameView(m,input,words.size()),false,0,DataStatus::Ok);
+            if (!plot::cvbs_poc::valid() || bool(length)!=plot::cvbs_poc::signalInfo().progressive) return 1;
+            while (view.scopeFooter().pages().page()!=0) view.scopeFooterPage();
+            if (length) view.scopeFooterPage();
+            shot(display);
+        }
         // Advanced MATH (docs/SCOPE_MATH.md): a noisy 1 kHz sine on CH1 cleaned by the low-pass; CH1 x CH2;
         // units on the scale card, unavailable filters, and operation-specific rows.
         {

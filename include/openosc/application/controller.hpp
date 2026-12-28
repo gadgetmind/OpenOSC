@@ -47,6 +47,7 @@
 #include "openosc/application/readout_scheduler.hpp"
 #include "openosc/application/trace_pacing.hpp"
 #include "openosc/application/run_mode_switch.hpp"
+#include "openosc/application/cvbs_memory.hpp"
 #include "openosc/application/scope_auto_key.hpp"
 #include "openosc/ui/editors/measurement_editor.hpp"
 #include "openosc/ui/editors/generator_editor.hpp"
@@ -311,6 +312,8 @@ private:
     bool applyEdited(ScopeRequest request, uint32_t now, LevelIntent intent = LevelIntent::Follow);
     bool applyFound(const ScopeRequest &request, uint32_t now); // AUTO's result: its level is set (LevelIntent::Set).
     bool changePlotMode(plot::Options &options, plot::Mode before, uint32_t now);
+    CvbsMemory cvbsMemory_;
+    void serviceCvbsMemory(uint32_t now);
     bool channelShown(unsigned channel);
     bool mathInputsShown(); // MATH's inputs on screen (both, or the one-input operations' own).
     // Moves the scale/position selection off a channel that is not shown; true when it moved.

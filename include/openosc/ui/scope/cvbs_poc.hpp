@@ -4,13 +4,15 @@
 #include "openosc/ui/scope/cvbs_colour.hpp"
 namespace openosc::plot::cvbs_poc {
 constexpr unsigned Width = 256, Height = 144;
-// Raster timing family, not colour-system identification. Field is 1/2 only
-// when preceding horizontal sync establishes its phase; zero means unknown.
+// Timing, separate from colour-system identification. measured means H is known;
+// fieldMilliHz/rasterLines stay zero without two usable V boundaries. Raster is
+// 625/525 for half-line timing, or 312/313/262/263 for whole-line console frames.
+// Field is 1/2 only when preceding H sync establishes its phase; zero is unknown.
 struct SignalInfo {
     uint32_t lineHz=0, fieldMilliHz=0;
     uint16_t rasterLines=0;
     uint8_t field=0;
-    bool measured=false, interlaced=false;
+    bool measured=false, interlaced=false, progressive=false, partial=false;
     cvbs_colour::System system=cvbs_colour::System::Unknown;
 };
 const SignalInfo &signalInfo();
@@ -23,4 +25,6 @@ bool decode(const scope::FrameView &frame, uint8_t *storage, size_t size, scope:
 const uint8_t *pixels();
 bool valid();
 void reset();
+void source(scope::Channel channel);
+void system(cvbs_colour::System preference);
 }

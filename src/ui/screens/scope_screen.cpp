@@ -171,7 +171,10 @@ void ScopeScreen::cards() {
     if (splitMath) std::snprintf(value, sizeof value, "%s %s", mathCoupling, time);
     else if (mathSelected_) std::snprintf(value, sizeof value, "MATH %s", mathCoupling);
     else std::snprintf(value, sizeof value, "CH%u %s %s", view.number(channel_), plot::DisplayScale::coupling(selected), compactProbe);
-    bar.item(1, TextId::CardPosition, value);
+    if (widget.options().mode == plot::Mode::Cvbs) {
+        const unsigned system = widget.options().cvbsSystem;
+        bar.item(1, TextId::CvbsSystem, system == 0 ? TextRef(TextId::Auto) : TextRef(system == 1 ? "PAL" : "NTSC"));
+    } else bar.item(1, TextId::CardPosition, value);
     static constexpr const char *modes[] = {"AUTO", "NORM", "SNGL"}; // Trigger mode annunciators.
     static constexpr TextId types[] = {TextId::CardTrigger, TextId::TriggerPulseWidth, TextId::TriggerRunt, TextId::CardRiseFall,
                                        TextId::TriggerVideo};
@@ -211,7 +214,7 @@ void ScopeScreen::cards() {
     using Tint = ParameterBar::Tint;
     const auto channelTint = [&](unsigned c) { return c > 1 ? Tint::Neutral : view.slot(c) ? Tint::Channel2 : Tint::Channel1; };
     bar.tint(0, mathSelected_ ? Tint::Math : channelTint(channel_));
-    bar.tint(1, mathSelected_ ? Tint::Math : channelTint(channel_));
+    bar.tint(1, widget.options().mode == plot::Mode::Cvbs ? Tint::Neutral : mathSelected_ ? Tint::Math : channelTint(channel_));
     bar.tint(2, channelTint(unsigned(model.triggerChannel())));
     bar.tint(3, Tint::Neutral);
     if (!host_.overlayActive()) bar.select(focus_ == plot::Focus::Zoom ? 3U : unsigned(focus_));

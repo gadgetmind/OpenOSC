@@ -240,7 +240,11 @@ struct Options {
     static constexpr uint8_t MaximumZoomOut = 64;
     bool lockTrigger = true, showTrigger = true, showZero = true, glow = false, peakHold = false,
          showScale = true, showGeneratorDetails = true;
-    bool triggerLinesOnFocus = false; // Restrict the dashed guides to F3, keeping the edge markers (#625).
+    // Share one option byte so adding a source does not enlarge the fixed SRAM4 theme slots.
+    bool triggerLinesOnFocus : 1; // Restrict dashed guides to F3, keeping edge markers (#625).
+    uint8_t cvbsChannel : 2; // Physical input, independent of Eye/FFT and trace selection.
+    uint8_t cvbsSystem : 2; // Auto, PAL, NTSC; shares the same option byte.
+    constexpr Options() : triggerLinesOnFocus(false), cvbsChannel(0), cvbsSystem(0) {}
     uint8_t eyePacked2 = 0;
     // The time/div a held record is shown at: the next capture's, chosen in HOLD (issue #7), so the
     // held view shows what RUN will use. 0: the record's own. View only, never the record's metadata.

@@ -19,6 +19,10 @@ scope::VideoMixScratch *mix=nullptr;
 uint32_t rateKey=0, step=0, first=0, extent=0;
 unsigned width=0,fastTaps=9;
 bool ntsc=false;
+System preference=System::Unknown;
+scope::Channel input=scope::Channel::Ch1;
+uint8_t recovered=0;
+bool previousRecovered=false;
 int gain=0,blackQ=0;
 unsigned length=0, burstFirst=0, burstEnd=0;
 double rate=0, frequency=0, centre=0;
@@ -47,7 +51,7 @@ void coefficients(int16_t *dst, double cutoff, unsigned taps=Taps) {
 __attribute__((noinline, optimize("O3")))
 bool readWindow(const scope::FrameView &frame,uint32_t start,unsigned first,unsigned end) {
     if(end>MaxLine || first>end || uint64_t(start)+end>frame.metadata().samples)return false;
-    auto cursor=frame.cursor(scope::Channel::Ch1,start+first);unsigned n=first;
+    auto cursor=frame.cursor(state.input,start+first);unsigned n=first;
     return cursor.run(end-first,[&](int16_t v){state.line->samples[n++]=v;})==end-first;
 }
 bool readBurst(const scope::FrameView &frame,uint32_t start) {
@@ -71,10 +75,55 @@ Burst burst(bool identify=false) {
     if (identify && power*n < 1.1*energy) return {};
     return {std::atan2(i,r),std::sqrt(power)};
 }
+constexpr unsigned LockLines=16;
+// A failed group gets one independent retry; thresholds are identical in both.
+bool identify(const scope::FrameView &frame,const uint32_t *lines,double nominal,double period) {
+    double phases[LockLines], amplitudes[LockLines];
+    state.frequency=nominal;
+    for(unsigned iteration=0;iteration<3;++iteration) {
+        state.step=phaseWord(state.frequency/state.rate);
+        for(unsigned i=0;i<LockLines;++i) {
+            if(!readBurst(frame,lines[i])) return false;
+            auto b=burst(true); amplitudes[i]=b.amplitude;
+            phases[i]=wrap(b.phase-Turn*state.frequency*lines[i]/state.rate);
+        }
+        if(iteration<2) {
+            double corrections[LockLines];unsigned n=0;
+            for(unsigned i=2;i<LockLines;++i) {
+                double delta=(lines[i]-lines[i-2])/state.rate;
+                if(std::abs(delta-2*period)<2e-6 && amplitudes[i]>3 && amplitudes[i-2]>3)
+                    corrections[n++]=wrap(phases[i]-phases[i-2])/(Turn*delta);
+            }
+            if(n<8) return false;
+            std::sort(corrections,corrections+n); state.frequency+=corrections[n/2];
+            if(std::abs(state.frequency-nominal)>12000) return false;
+        }
+    }
+    unsigned pairs=0;
+    const double swing=state.ntsc ? 0 : Pi/2;
+    for(unsigned i=0;i<LockLines;++i) {
+        // A single damaged burst must not discard an otherwise coherent field.
+        // Still require twelve valid neighbouring pairs out of fifteen.
+        if(amplitudes[i]<3) continue;
+        if(i && amplitudes[i-1]>=3 && std::abs((lines[i]-lines[i-1])/state.rate-period)<1e-6 &&
+           std::abs(std::abs(wrap(phases[i]-phases[i-1]))-swing)<.35) ++pairs;
+    }
+    return pairs>=12;
+}
 int clipped(int value) { return std::clamp(value,0,255); }
 }
 System prepare(const scope::FrameView &frame,const uint32_t *lines,unsigned count,
                uint16_t raster,bool render) {
+    state.recovered=0; state.previousRecovered=false;
+    if(state.preference!=System::Unknown) {
+        const unsigned wanted=state.preference==System::Pal ? 625 : 525;
+        if(raster && raster!=wanted)return System::Unknown;
+        raster=wanted;
+    }
+    if(!raster) { // A short capture has no measured field period; let the burst decide.
+        const auto pal=prepare(frame,lines,count,625,render);
+        return pal!=System::Unknown ? pal : prepare(frame,lines,count,525,render);
+    }
     if(raster!=625 && raster!=525)return System::Unknown;
     state.ntsc=raster==525;
     const double nominal=state.ntsc ? 3579545.454545 : 4433618.75;
@@ -103,38 +152,13 @@ System prepare(const scope::FrameView &frame,const uint32_t *lines,unsigned coun
     // pairs for carrier recovery. Adjacent pairs must match the selected system:
     // swinging +/-45-degree PAL burst, or fixed-phase NTSC burst.
     { cvbs_profile::Scope timer(cvbs_profile::Carrier);
-    constexpr unsigned N=16; double phases[N], amplitudes[N];
-    state.frequency=nominal;
-    for(unsigned iteration=0;iteration<3;++iteration) {
-        state.step=phaseWord(state.frequency/state.rate);
-        for(unsigned i=0;i<N;++i) {
-            if(!readBurst(frame,lines[i])) return System::Unknown;
-            auto b=burst(true); amplitudes[i]=b.amplitude;
-            phases[i]=wrap(b.phase-Turn*state.frequency*lines[i]/state.rate);
-        }
-        if(iteration<2) {
-            double corrections[N];unsigned n=0;
-            for(unsigned i=2;i<N;++i) {
-                double delta=(lines[i]-lines[i-2])/state.rate;
-                if(std::abs(delta-2*period)<2e-6 && amplitudes[i]>3 && amplitudes[i-2]>3)
-                    corrections[n++]=wrap(phases[i]-phases[i-2])/(Turn*delta);
-            }
-            if(n<8) return System::Unknown;
-            std::sort(corrections,corrections+n); state.frequency+=corrections[n/2];
-            if(std::abs(state.frequency-nominal)>12000) return System::Unknown;
-        }
+    if(!identify(frame,lines,nominal,period)) {
+        // Do no extra reads on the usual successful path. A short record may
+        // not have a second complete group; never reuse or read beyond it.
+        if(count<LockLines+20 || !identify(frame,lines+LockLines,nominal,period))
+            return System::Unknown;
+        lines+=LockLines; count-=LockLines;
     }
-    double real=0,imag=0;unsigned pairs=0;
-    const double swing=state.ntsc ? 0 : Pi/2;
-    for(unsigned i=0;i<N;++i) {
-        // A single damaged burst must not discard an otherwise coherent field.
-        // Still require twelve valid neighbouring pairs out of fifteen.
-        if(amplitudes[i]<3) continue;
-        real+=std::cos(phases[i]);imag+=std::sin(phases[i]);
-        if(i && amplitudes[i-1]>=3 && std::abs((lines[i]-lines[i-1])/state.rate-period)<1e-6 &&
-           std::abs(std::abs(wrap(phases[i]-phases[i-1]))-swing)<.35) ++pairs;
-    }
-    if(pairs<12) return System::Unknown;
     if(!render) return state.ntsc ? System::Ntsc : System::Pal;
     // Refine across the field: PAL uses the fourth power to remove its
     // +/-45 degree burst swing; NTSC needs no phase multiplication. Unwrap these phases and regress against sample time. Only
@@ -154,8 +178,8 @@ System prepare(const scope::FrameView &frame,const uint32_t *lines,unsigned coun
     state.frequency+=(Probes*sxy-sx*sy)/(Probes*sxx-sx*sx)/(multiplier*Turn);
     if(std::abs(state.frequency-nominal)>12000) return System::Unknown;
     state.step=phaseWord(state.frequency/state.rate);
-    real=imag=0;
-    for(unsigned k=0;k<N;++k) {
+    double real=0,imag=0;
+    for(unsigned k=0;k<LockLines;++k) {
         if(!readBurst(frame,lines[k]))return System::Unknown;
         auto b=burst();double phase=wrap(b.phase-Turn*state.frequency*lines[k]/state.rate);
         real+=std::cos(phase);imag+=std::sin(phase);
@@ -191,15 +215,42 @@ System prepare(const scope::FrameView &frame,const uint32_t *lines,unsigned coun
     return state.ntsc ? System::Ntsc : System::Pal;
 }
 // Common row validation and burst-referenced phase recovery for HQ and Fast.
+// Only a rejected row reads neighbours. Both must independently agree on the
+// current carrier phase; PAL's neighbouring lines have the opposite V switch.
+// Never carry evidence between records or hide a run of damaged displayed rows.
+bool recoverRowPhase(const scope::FrameView &frame,uint32_t start,double &global) {
+    if(state.recovered>=4 || state.previousRecovered || start<state.length ||
+       uint64_t(start)+state.length+state.burstEnd>frame.metadata().samples)return false;
+    double estimates[2];
+    for(unsigned i=0;i<2;++i) {
+        const uint32_t at=i ? start+state.length : start-state.length;
+        if(!readBurst(frame,at))return false;
+        const auto b=burst(); // Same amplitude/phase checks as an ordinary rendered row.
+        if(b.amplitude<3)return false;
+        double phase=wrap(b.phase-Turn*state.frequency*at/state.rate);
+        const double delta=wrap(phase-state.centre);
+        if(std::abs(std::abs(delta)-(state.ntsc ? 0 : Pi/4))>.45)return false;
+        if(!state.ntsc)phase+=delta<0 ? Pi/2 : -Pi/2;
+        estimates[i]=phase;
+    }
+    const double difference=wrap(estimates[1]-estimates[0]);
+    if(std::abs(difference)>.3)return false;
+    global=wrap(estimates[0]+difference*.5);
+    ++state.recovered; state.previousRecovered=true;
+    return true;
+}
 __attribute__((noinline))
 bool rowPhase(const scope::FrameView &frame,uint32_t start,uint32_t &phase,int &sign) {
     { cvbs_profile::Scope timer(cvbs_profile::Read);
       if(!readWindow(frame,start,0,state.length)) return false; }
-    const auto b=burst();
-    if(b.amplitude<3) return false;
+    auto b=burst();
     double global=wrap(b.phase-Turn*state.frequency*start/state.rate);
     double delta=wrap(global-state.centre);
-    if(std::abs(std::abs(delta)-(state.ntsc ? 0 : Pi/4))>.45) return false;
+    if(b.amplitude<3 || std::abs(std::abs(delta)-(state.ntsc ? 0 : Pi/4))>.45) {
+        if(!recoverRowPhase(frame,start,global))return false;
+        delta=wrap(global-state.centre);
+        b.phase=wrap(global+Turn*state.frequency*start/state.rate);
+    } else state.previousRecovered=false;
     sign=state.ntsc ? 1 : (delta<0 ? 1 : -1);
     const double base=b.phase-(state.ntsc ? Pi : Pi-sign*Pi/4);
     phase=phaseWord(base/Turn);
@@ -267,6 +318,8 @@ bool row(const scope::FrameView &frame,uint32_t start,uint16_t *dest,unsigned wi
     if(!dest || !width || !rowPhase(frame,start,phase,sign))return false;
     return renderRow(dest,width,phase,sign,fast);
 }
+void source(scope::Channel channel) { state.input=channel; }
+void system(System preference) { state.preference=preference; }
 void invalidate(){state.rateKey=0;}
 void bind(scope::VideoLineScratch *line,scope::VideoMixScratch *mix) {
 #ifndef __arm__

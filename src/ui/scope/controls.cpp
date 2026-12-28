@@ -78,6 +78,7 @@ void Controls::adjust(unsigned row, int direction, bool fine) {
         channel ^= 1;
         cursor.channel = channel;
         break;
+    case CvbsSource: options.cvbsChannel ^= 1U; break;
     case View:
         options.mode = Mode((unsigned(options.mode) + choices(View) + direction) % choices(View));
         break;

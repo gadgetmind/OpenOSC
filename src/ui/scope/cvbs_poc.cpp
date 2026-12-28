@@ -23,29 +23,32 @@ alignas(32) uint32_t histogram[256] CVBS_LEVEL_STORAGE;
 uint32_t lines[640];
 bool ready = false, rgb = false;
 ColourMode colour=ColourMode::Fast;
+scope::Channel input=scope::Channel::Ch1;
+cvbs_colour::System preference=cvbs_colour::System::Unknown;
 bool haveThreshold = false;
 int previousThreshold = 0, lockedBlack = 0, lockedWhite = 0;
 uint32_t lockedRate = 0, lockedScale = 0;
 double lockedZero = 0;
 
 SignalInfo signal;
-// Each accepted capture contains two consecutive V boundaries. Their phases,
-// not alternation between arbitrarily spaced displayed pictures, establish 2:1
-// interlace. Three distinct records must agree; a held record adds no evidence.
+// Two consecutive V boundaries in one capture provide scan evidence. A single
+// boundary permits a partial preview but cannot prove rate or scan type. Three
+// distinct records must agree; a held record adds no evidence.
 struct InterlaceHistory {
     uint32_t sequence=0;
     uint16_t family=0;
-    uint8_t agreeing=0, uncertain=0;
+    uint8_t agreeing=0, uncertain=0, kind=0;
     bool seen=false;
-    bool update(uint32_t seq, uint16_t raster, bool exact, uint8_t first, uint8_t second) {
+    uint8_t update(uint32_t seq, uint16_t raster, uint8_t evidence) {
         if (family!=raster) { *this={}; family=raster; }
-        if (seen && sequence==seq) return agreeing>=3;
+        if (seen && sequence==seq) return agreeing>=3 ? kind : 0;
         sequence=seq; seen=true;
-        if (exact && first && second) {
-            if (first!=second) { if(agreeing<3) ++agreeing; uncertain=0; }
-            else { agreeing=0; uncertain=0; }
+        if (evidence) {
+            if (kind!=evidence) { kind=evidence; agreeing=0; }
+            if (agreeing<3) ++agreeing;
+            uncertain=0;
         } else if (++uncertain>=8) { agreeing=0; uncertain=8; }
-        return agreeing>=3;
+        return agreeing>=3 ? kind : 0;
     }
 } interlace;
 int quantile(uint32_t n, unsigned percent) {
@@ -59,7 +62,8 @@ struct ScanLimits {
 };
 struct ScanResult {
     uint32_t nlines=0, group1=0, group2=0;
-    uint8_t field1=0, field2=0;
+    uint8_t field1=0, field2=0, broad1=0, broad2=0;
+    bool complete2=false;
 };
 
 // Sample the capture at a bounded interval; refine detected pulse edges against
@@ -75,7 +79,7 @@ bool scan(const scope::FrameView &frame, int threshold, const ScanLimits &limit,
     uint32_t lastLine=0, period=limit.linePeriod;
     result={};
     const uint32_t samples=frame.metadata().samples;
-    for (uint32_t i=0;i<samples && (Count || !result.group2);i+=stride) {
+    for (uint32_t i=0;i<samples && (Count || !result.complete2);i+=stride) {
         if constexpr (Sync && !Count) {
             if (track && nextLine && !inPulse && i < group1 + limit.trackingEnd) {
                 while (nextLine + limit.window < i && nextLine < group1 + limit.trackingEnd)
@@ -83,14 +87,15 @@ bool scan(const scope::FrameView &frame, int threshold, const ScanLimits &limit,
                 if (nextLine < group1 + limit.trackingEnd && i + limit.window < nextLine) {
                     const uint32_t target = nextLine - limit.window;
                     i += ((target-i)/stride)*stride;
+                    if (i>=samples) break; // A predicted next H window may lie beyond a short record.
                 }
             }
         }
         int16_t v;
-        if (!frame.signedCode(scope::Channel::Ch1,i,v)) return false;
+        if (!frame.signedCode(input,i,v)) return false;
         if constexpr (Count) ++histogram[unsigned(v+128)];
         if constexpr (Sync) {
-            if (result.group2) continue;
+            if (result.complete2) continue;
             const bool low=v<threshold;
             // Do not classify the truncated first pulse if capture began low.
             if (!seenHigh) { seenHigh=!low; continue; }
@@ -98,7 +103,7 @@ bool scan(const scope::FrameView &frame, int threshold, const ScanLimits &limit,
             uint32_t edge=i;
             if (i>=stride) for (uint32_t j=i-stride+1;j<i;++j) {
                 int16_t sample;
-                if (!frame.signedCode(scope::Channel::Ch1,j,sample)) return false;
+                if (!frame.signedCode(input,j,sample)) return false;
                 if ((sample<threshold)==low) { edge=j; break; }
             }
             if (low) { start=edge; inPulse=true; }
@@ -116,23 +121,33 @@ bool scan(const scope::FrameView &frame, int threshold, const ScanLimits &limit,
                         const uint32_t error=delta>ideal ? delta-ideal : ideal-delta;
                         if (error<=period/8) parity=(halves&1) ? 2 : 1;
                     }
-                    if (!haveGroup) {
+                    if (!haveGroup || (start-lastBroadStart>limit.groupGap && result.broad1<3)) {
                         group1=start; result.group1=start; result.field1=parity; haveGroup=true;
+                        result.broad1=0;
                     } else if (start-lastBroadStart>limit.groupGap) {
                         result.group2=start; result.field2=parity;
                     }
                 }
                 // Remember every broad pulse to distinguish groups separated by a field.
-                if (broad) lastBroadStart=start;
+                if (broad) {
+                    if (haveGroup) {
+                        auto &count=result.group2 ? result.broad2 : result.broad1;
+                        if (count<255) ++count;
+                    }
+                    lastBroadStart=start;
+                } else if (result.group2) result.complete2=true;
                 if (horizontal) {
                     if (haveLine) {
                         const uint32_t delta=start-lastLine;
                         if (delta>limit.linePeriod*4/5 && delta<limit.linePeriod*6/5) period=delta;
                     }
                     lastLine=start; haveLine=true;
-                    if (haveGroup && !result.group2 && result.nlines<640 && start>group1+limit.firstLine) {
+                    // Keep the prefix too: a short record can end midway through the picture.
+                    // Only this record's samples may fill its other rows.
+                    if (!result.group2 && result.nlines<640) {
                         lines[result.nlines++]=start;
-                        if (track && start<group1+limit.trackingEnd) nextLine=start+period;
+                        if (track && haveGroup && start>group1+limit.firstLine && start<group1+limit.trackingEnd)
+                            nextLine=start+period;
                     }
                 }
                 lastBroad=broad;
@@ -145,7 +160,7 @@ bool scan(const scope::FrameView &frame, int threshold, const ScanLimits &limit,
 // keep their existing compiler policy and FrameView remains the sole reader.
 __attribute__((noinline,optimize("O3")))
 bool monoRow(const scope::FrameView &frame,uint32_t start,uint32_t span,uint8_t *dest,const uint8_t *levels) {
-    auto cursor=frame.cursor(scope::Channel::Ch1,start);unsigned x=0;
+    auto cursor=frame.cursor(input,start);unsigned x=0;
     return cursor.sampled(span,Width,[&](int16_t v){dest[x++]=levels[unsigned(v+128)];})==Width;
 }
 
@@ -160,13 +175,21 @@ void reset() {
     interlace={};
     ready=false; signal={}; haveThreshold=false;
 }
+void source(scope::Channel channel) {
+    if (channel != input) { input=channel; reset(); }
+    cvbs_colour::source(channel);
+}
+void system(cvbs_colour::System selected) {
+    if(selected!=preference) { preference=selected; reset(); }
+    cvbs_colour::system(selected);
+}
 const SignalInfo &signalInfo() { return signal; }
 static bool decodeImpl(const scope::FrameView &frame, uint8_t *storage, size_t size) {
     ready = false; rgb=false; signal={};
     if (!storage || size < Width * Height) return false;
     image = storage;
     const auto &m = frame.metadata();
-    if (!frame.valid() || !m.channels[0].enabled || !m.samplesPerSecond.valid() || m.samples < 40000) return false;
+    if (!frame.valid() || !m.channels[unsigned(input)].enabled || !m.samplesPerSecond.valid() || m.samples < 40000) return false;
     const double rate = m.samplesPerSecond.value();
     if (rate < 2000000 || rate > 30000000) return false;
     const uint32_t broadMin = uint32_t(rate * .000020), lineMin = uint32_t(rate * .0000035);
@@ -183,8 +206,8 @@ static bool decodeImpl(const scope::FrameView &frame, uint8_t *storage, size_t s
     const uint32_t stride = rate >= 8000000 ? 4 : rate >= 4000000 ? 2 : 1;
     const uint32_t counted = (m.samples + stride - 1) / stride;
     const uint32_t rateKey=uint32_t(rate+.5);
-    if (haveThreshold && (lockedRate!=rateKey || lockedScale!=m.channels[0].millivoltsPerDivision ||
-                          lockedZero!=m.channels[0].zeroCode)) { haveThreshold=false; interlace={}; }
+    if (haveThreshold && (lockedRate!=rateKey || lockedScale!=m.channels[unsigned(input)].millivoltsPerDivision ||
+                          lockedZero!=m.channels[unsigned(input)].zeroCode)) { haveThreshold=false; interlace={}; }
     const bool acquiring = !haveThreshold;
     { cvbs_profile::Scope timer(cvbs_profile::Threshold);
     if (!haveThreshold) {
@@ -192,8 +215,8 @@ static bool decodeImpl(const scope::FrameView &frame, uint8_t *storage, size_t s
         if (!scan<true,false>(frame,0,limit,result,stride)) return false;
         previousThreshold=quantile(counted,2)+8;
         lockedBlack=quantile(counted,25); lockedWhite=quantile(counted,98);
-        if (lockedWhite<=lockedBlack+3) return false;
-        lockedRate=rateKey; lockedScale=m.channels[0].millivoltsPerDivision; lockedZero=m.channels[0].zeroCode;
+        if (lockedWhite<=previousThreshold+3) return false;
+        lockedRate=rateKey; lockedScale=m.channels[unsigned(input)].millivoltsPerDivision; lockedZero=m.channels[unsigned(input)].zeroCode;
         haveThreshold=true;
     }
     }
@@ -202,77 +225,123 @@ static bool decodeImpl(const scope::FrameView &frame, uint8_t *storage, size_t s
     const uint32_t syncStride = rate >= 8000000 ? stride * 2 : stride;
     { cvbs_profile::Scope timer(cvbs_profile::Sync);
     if (!scan<false,true>(frame,previousThreshold,limit,result,syncStride,true)) return false;
-    // Reacquire with a complete scan if the predicted windows lose enough lines.
-    if (!result.group2 || result.nlines < 200) {
+    // A confirmed broad-pulse train and a useful run of H sync suffice for a
+    // partial preview. A second complete boundary is needed for measured V timing.
+    if (result.broad1 < 3 || result.nlines < 64) {
         if (!scan<false,true>(frame,previousThreshold,limit,result,stride,false)) return false;
-        if (!result.group2 || result.nlines < 200) {
+        if (result.broad1 < 3 || result.nlines < 64) {
             haveThreshold=false;
             return acquiring ? false : decodeImpl(frame,storage,size);
         }
     }
     }
-    const int black=lockedBlack, white=lockedWhite;
-    while (result.nlines && lines[result.nlines-1] + firstLine >= result.group2) --result.nlines;
-    if (result.nlines < 200) return false;
-    // Estimate timing from accepted pulse positions, not the assumed 64-us tracking period.
+    const uint32_t offset=uint32_t(rate*12e-6), span=uint32_t(rate*50e-6);
+    if (span < Width) return false;
+    while (result.nlines && uint64_t(lines[result.nlines-1])+offset+span >= m.samples) --result.nlines;
+    // Estimate H from accepted pulse spacings on both sides of V, excluding
+    // equalising gaps and missed pulses. No assumption of precisely 64 us.
     uint64_t lineTotal=0; unsigned periods=0;
     for (uint32_t i=1;i<result.nlines;++i) {
         const uint32_t d=lines[i]-lines[i-1];
         if (d > limit.linePeriod*4/5 && d < limit.linePeriod*6/5) { lineTotal+=d; ++periods; }
     }
-    const uint32_t field=result.group2-result.group1;
-    SignalInfo info;
-    if (periods<100 || field<rate*.015 || field>rate*.025) return false;
+    if (periods<60) return false;
     const double lineSamples=double(lineTotal)/periods;
-    const double raster=2.0*field/lineSamples;
+    SignalInfo info;
     info.lineHz=uint32_t(rate/lineSamples+.5);
-    info.fieldMilliHz=uint32_t(rate*1000/field+.5);
-    // Require agreement between measured H/V rates and lines per field. This
-    // distinguishes timing families without guessing PAL/NTSC/SECAM chroma.
+    if (info.lineHz<15000 || info.lineHz>16300) return false;
+    const bool interval=result.complete2 && result.broad2>=3;
+    const uint32_t field=interval ? result.group2-result.group1 : 0;
     uint16_t pictureRaster=0;
-    if (info.lineHz>=15000 && info.lineHz<=16300) {
-        if (info.fieldMilliHz>=49000 && info.fieldMilliHz<=51000) {
-            pictureRaster=625;
-            if (raster>=624.65 && raster<=625.35) info.rasterLines=625;
-        } else if (info.fieldMilliHz>=59000 && info.fieldMilliHz<=61000) {
-            pictureRaster=525;
-            if (raster>=524.65 && raster<=525.35) info.rasterLines=525;
+    uint8_t evidence=0; // 1: interlaced, 2: progressive-like 15 kHz console scan.
+    if (interval) {
+        if (field<rate*.015 || field>rate*.025) return false;
+        info.fieldMilliHz=uint32_t(rate*1000/field+.5);
+        if (info.fieldMilliHz>=49000 && info.fieldMilliHz<=51000) pictureRaster=625;
+        else if (info.fieldMilliHz>=59000 && info.fieldMilliHz<=61000) pictureRaster=525;
+        if (!pictureRaster) return false;
+        const double count=double(field)/lineSamples;
+        const double half=pictureRaster/2.0;
+        const bool exact=count>=half-.175 && count<=half+.175;
+        if (exact) info.rasterLines=pictureRaster;
+        const bool phases=result.field1 && result.field2;
+        if (exact && phases && result.field1!=result.field2) evidence=1;
+        // Missing/split broad pulses can move a boundary by half a line. Do not
+        // mislabel that damaged interlace as 240p/288p: require matching complete
+        // trains and same H phase, as well as a whole-line period.
+        const unsigned whole=unsigned(count+.5);
+        if (phases && result.field1==result.field2 &&
+            result.broad1==result.broad2 && (result.broad1==5 || result.broad1==6) &&
+            (whole==pictureRaster/2u || whole==pictureRaster/2u+1) &&
+            count>=whole-.175 && count<=whole+.175) {
+            info.rasterLines=uint16_t(whole); evidence=2;
+        }
+        if (!result.field2 || result.field1!=result.field2) info.field=result.field1;
+    }
+    info.measured=true; // H is measured even when this capture cannot measure V.
+    info.partial=!interval;
+    const bool wantColour=colour!=ColourMode::Off && size>=Width*Height*2;
+    // Use an uninterrupted normal-H run for burst identification; don't seed it
+    // with a prefix which ends in equalising pulses or a truncated final line.
+    unsigned first=0,end=result.nlines;
+    while (first<end && lines[first]<result.group1+firstLine) ++first;
+    if (interval) while (end>first && lines[end-1]+firstLine>=result.group2) --end;
+    if (end-first<20) {
+        first=0; end=result.nlines;
+        while (end && lines[end-1]+firstLine>=result.group1) --end;
+    }
+    info.system=cvbs_colour::prepare(frame,lines+first,end-first,pictureRaster,wantColour);
+    // With one boundary, choose geometry from burst evidence or the nearest H
+    // timing. This is only a preview choice: V/raster/scan readouts remain unknown.
+    if (!pictureRaster) pictureRaster=info.system==cvbs_colour::System::Ntsc ? 525 :
+        info.system==cvbs_colour::System::Pal ? 625 : info.lineHz>15680 ? 525 : 625;
+    if (acquiring && end>first) {
+        // Picture percentiles cannot locate black in an all-white or all-black
+        // frame. Sample known blanking instead; retain these levels while locked.
+        int16_t blanks[8],tip=0;
+        for (unsigned i=0;i<8;++i) {
+            const uint32_t at=lines[first+(end-first-1)*i/7];
+            if (!frame.signedCode(input,at+uint32_t(rate*(pictureRaster==525 ? 8.5e-6 : 9.5e-6)),blanks[i])) return false;
+        }
+        std::sort(blanks,blanks+8); lockedBlack=(blanks[3]+blanks[4])/2;
+        if (lockedWhite<=lockedBlack+3) {
+            if (!frame.signedCode(input,lines[first]+uint32_t(rate*2e-6),tip)) return false;
+            lockedWhite=lockedBlack+std::max(4,(lockedBlack-tip)*7/3);
         }
     }
-    // Classification is additional information, not permission to show a picture.
-    // Losing one broad pulse shifts the measured boundary by half a line: usable
-    // sync and picture lines remain, but an exact raster label is then uncertain.
-    // Still require sensible H/V timing and validate every selected picture row.
-    if (!pictureRaster) return false;
-    // Both boundaries should agree on alternate fields if both phases are known.
-    if (!result.field2 || result.field1!=result.field2) info.field=result.field1;
-    info.measured=true;
-    const uint32_t offset = uint32_t(rate * 0.000012), span = uint32_t(rate * 0.000050);
-    if (span < Width) return false;
+    const int black=lockedBlack, white=lockedWhite;
+    const uint32_t lineQ=uint32_t(lineSamples*65536+.5);
+    const uint32_t fieldSpan=interval ? field : uint32_t(lineSamples*pictureRaster/2+.5);
+    const unsigned topLines=pictureRaster==525 ? 17 : 20, pictureLines=pictureRaster==525 ? 225 : 275;
     uint8_t levels[256];
     for (unsigned i=0;i<256;++i) levels[i] = uint8_t(std::clamp((int(i)-128-black)*255/(white-black),0,255));
-    // Anchor rows to field timing, not the number of sync pulses detected in a capture.
-    // This keeps an occasional missing pulse from stretching the whole picture.
-    uint32_t selected=0;
-    const uint32_t rowPeriod=uint32_t(lineSamples+.5);
-    const uint32_t top=result.group1 + (pictureRaster==525 ? 17 : 20)*rowPeriod;
-    const uint32_t pictureLines=pictureRaster==525 ? 225 : 275;
     uint32_t rows[Height];
-    {
-        for (unsigned y=0;y<Height;++y) {
-            const uint32_t target=top + uint32_t(uint64_t(y)*pictureLines*rowPeriod/Height);
-            while (selected+1<result.nlines &&
-                   uint64_t(lines[selected])+lines[selected+1] < uint64_t(target)*2) ++selected;
-            const uint32_t startLine = lines[selected];
-            const uint32_t distance=startLine>target ? startLine-target : target-startLine;
-            if (distance > limit.linePeriod) { haveThreshold=false; return false; }
-            if (uint64_t(startLine)+offset+span >= m.samples) return false;
-            rows[y]=startLine;
+    unsigned selected=0,covered=0;
+    bool wrapped=false;
+    for (unsigned y=0;y<Height;++y) {
+        int64_t target=result.group1+(uint64_t(topLines*Height+y*pictureLines)*lineQ/Height>>16);
+        if (!interval && target+offset+span>=m.samples) {
+            // Join only adjacent portions present in this capture. The preview
+            // is still marked partial because the interval was not measured.
+            target-=fieldSpan;
+            if (!wrapped) { selected=0; wrapped=true; }
         }
+        rows[y]=UINT32_MAX;
+        if (target<0 || target+offset+span>=m.samples) continue;
+        while (selected+1<result.nlines && uint64_t(lines[selected])+lines[selected+1]<uint64_t(target)*2) ++selected;
+        const int64_t distance=int64_t(lines[selected])-target;
+        if (distance < -int64_t(lineSamples) || distance > int64_t(lineSamples)) continue;
+        rows[y]=lines[selected]; ++covered;
     }
+    if (covered<Height/4) { haveThreshold=false; return false; }
+    info.partial |= covered<Height;
     auto render=[&](bool useColour) {
         for(unsigned y=0;y<Height;++y) {
             const uint32_t startLine=rows[y];
+            if(startLine==UINT32_MAX) {
+                std::memset(image+y*Width*(useColour ? 2 : 1),0,Width*(useColour ? 2 : 1));
+                continue;
+            }
             if(useColour) {
                 if(!cvbs_colour::row(frame,startLine,reinterpret_cast<uint16_t*>(image)+y*Width,Width,colour==ColourMode::Fast)) return false;
             } else {
@@ -282,12 +351,13 @@ static bool decodeImpl(const scope::FrameView &frame, uint8_t *storage, size_t s
         }
         return true;
     };
-    const bool wantColour=colour!=ColourMode::Off && size>=Width*Height*2;
-    info.system=cvbs_colour::prepare(frame,lines,result.nlines,pictureRaster,wantColour);
     if(wantColour && info.system!=cvbs_colour::System::Unknown) rgb=render(true);
-    // A failed burst on any selected line returns the entire picture to mono.
+    // Isolated burst errors get bounded neighbour recovery inside row(). If
+    // that evidence also fails, return the entire picture to mono.
     if(!rgb && !render(false)) return false;
-    info.interlaced=interlace.update(m.sequence,pictureRaster,info.rasterLines!=0,result.field1,result.field2);
+    const uint8_t scanKind=interlace.update(m.sequence,pictureRaster,evidence);
+    info.interlaced=interval && scanKind==1;
+    info.progressive=interval && scanKind==2 && info.rasterLines && info.rasterLines<400;
     signal=info; ready=true; return true;
 }
 bool decode(const scope::FrameView &frame, uint8_t *storage, size_t size,

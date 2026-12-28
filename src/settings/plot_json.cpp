@@ -10,6 +10,8 @@ void PlotJson::encode(JsonObject root, const plot::Options &o) {
     // Older firmware reads Y-T; mode_exact restores CVBS without invalidating its theme.
     root["mode"] = modes[unsigned(o.mode == plot::Mode::Cvbs ? plot::Mode::Time : o.mode)];
     if (o.mode == plot::Mode::Cvbs) root["mode_exact"] = "cvbs";
+    if (o.cvbsChannel) root["cvbs_channel"] = o.cvbsChannel;
+    if (o.cvbsSystem) root["cvbs_system"] = o.cvbsSystem;
     root["style"] = styles[unsigned(o.style)];
     root["grid"] = grids[unsigned(o.grid)];
     root["math"] = MathNames[unsigned(o.math)];

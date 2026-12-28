@@ -118,8 +118,32 @@ void test_unknown_or_invalid_exact_mode() {
     doc["mode_exact"] = 7;
     TEST_ASSERT_FALSE(PlotJson::parse(doc.as<JsonObjectConst>(), loaded));
 }
+void test_cvbs_source_persistence_and_old_settings() {
+    plot::Options options, loaded;
+    options.cvbsChannel=1;
+    options.cvbsSystem=2;
+    options.triggerLinesOnFocus=true;
+    DynamicJsonDocument doc(8192);
+    PlotJson::encode(doc.to<JsonObject>(),options);
+    TEST_ASSERT_TRUE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
+    TEST_ASSERT_EQUAL_UINT8(1,loaded.cvbsChannel);
+    TEST_ASSERT_EQUAL_UINT8(2,loaded.cvbsSystem);
+    TEST_ASSERT_TRUE(loaded.triggerLinesOnFocus);
+    doc.remove("cvbs_channel");
+    doc.remove("cvbs_system");
+    TEST_ASSERT_TRUE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
+    TEST_ASSERT_EQUAL_UINT8(0,loaded.cvbsChannel);
+    TEST_ASSERT_EQUAL_UINT8(0,loaded.cvbsSystem);
+    TEST_ASSERT_TRUE(loaded.triggerLinesOnFocus);
+    doc["cvbs_system"]=3;
+    TEST_ASSERT_FALSE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
+    doc.remove("cvbs_system");
+    doc["cvbs_channel"]=2;
+    TEST_ASSERT_FALSE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
+}
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_cvbs_source_persistence_and_old_settings);
     RUN_TEST(test_cvbs_round_trips_with_a_compatible_fallback);
     RUN_TEST(test_cvbs_exact_mode_does_not_override_another_view);
     RUN_TEST(test_unknown_or_invalid_exact_mode);

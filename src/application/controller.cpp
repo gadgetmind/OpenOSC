@@ -206,6 +206,7 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         serviceInterleaveMatchUi(now);
 #endif
         serviceBode(now);
+        serviceCvbsMemory(now);
         pauseHiddenCapture(now, usb.enumerating(now));
         serviceImages(now);
         serviceCaptures(now);
