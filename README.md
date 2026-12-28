@@ -47,11 +47,9 @@ See the [CVBS guide](docs/CVBS_VIEW.md) for detailed limitations.
 
 ## Discussion
 
-Share test results, ask questions and suggest improvements in the
-[Composite video (CVBS) analyzer discussion](https://github.com/bve/OpenOSC/discussions/754).
-Please mention that you are testing the **gadgetmind built-in CVBS preview** and
-include your firmware version so it can be distinguished from the plugin and
-other builds.
+Have a question, an idea, or something to share? Join the
+[Discussions on this fork](https://github.com/gadgetmind/OpenOSC/discussions)
+for an informal chat—no issue or pull request needed.
 
 ## Feedback and RAW captures
 
