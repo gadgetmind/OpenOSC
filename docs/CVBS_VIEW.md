@@ -39,8 +39,8 @@ A higher CPU clock can give faster updates; CVBS never changes it automatically.
 The latest bounded-recovery build has been tested with the same noisy PAL camera
 at 200, 250, 280 and 360 MHz. The user reports stable colour at all four and more
 than 10 FPS at 280/140 MHz. CH2 was confirmed working after matching its range to CH1; the combined SETUP2
-setup was also confirmed working. The v0.24.7 integration
-and F2 shortcut are awaiting hardware validation.
+setup was also confirmed working. The integrated v0.24.7 build has since been
+confirmed working on the ZT703S with the live 625/50 PAL source.
 
 Enabling both inputs splits the record budget and changes the acquisition plan.
 At the recommended timebase this can lower the per-channel sample rate below the
