@@ -39,6 +39,15 @@ source disconnection/reconnection, colour-system cycling, returning to Y-T/EYE,
 and memory-setting restoration. Use non-personal test patterns for any shared
 screenshots or recordings.
 
+**Sending RAW captures:** capture at **500 mV/div** and **500 µs/div**, with only
+the capture channel enabled. Set **Record memory → 512K points** and
+**Analyze → Acquisition → Deep memory → Longer record**. Choosing
+**Enable/Apply** in this branch's CVBS setup applies these settings for you,
+along with a **1X probe factor**; match this to the actual connection. Resume
+acquisition after applying the settings, then press **HOLD** and save the RAW
+file while still in CVBS view. Applying settings to an already-held capture
+does not change its recorded samples.
+
 Validation for this integration: 69 host regression cases passed, the i18n check
 passed, and the host UI suite passed in all 13 supported locales. The firmware
 image itself is English-only.
