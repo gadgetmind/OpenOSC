@@ -89,8 +89,8 @@ Auto Range is disabled for both tap and hold in CVBS.
   reliably distinguish it from NTSC-M. PAL-N denotes combination-N at 3.582056 MHz.
 - SECAM-625 colour requires line identification. Field-identification-only
   sources are not supported.
-- 31 kHz 480p/576p, complete interlaced-frame reconstruction, brightness/contrast/
-  hue controls and calibrated video-level measurements are not implemented.
+- Complete interlaced-frame reconstruction, brightness/contrast/hue controls
+  and calibrated video-level measurements are not implemented.
 - The author has tested CVBS 1.1 on a ZT703S. Development testing includes a PAL
   camera and generated PAL/NTSC variants, SECAM and legacy monochrome. Independent
   sources and other hardware still need wider testing.
