@@ -1,4 +1,5 @@
 #pragma once
+#include "openosc/ui/scope/cvbs_system.hpp"
 #include <cstdint>
 #include "openosc/acquisition/spectrum.hpp"
 
@@ -243,7 +244,7 @@ struct Options {
     // Share one option byte so adding a source does not enlarge the fixed SRAM4 theme slots.
     bool triggerLinesOnFocus : 1; // Restrict dashed guides to F3, keeping edge markers (#625).
     uint8_t cvbsChannel : 2; // Physical input, independent of Eye/FFT and trace selection.
-    uint8_t cvbsSystem : 2; // Auto, PAL, NTSC; shares the same option byte.
+    uint8_t cvbsSystem : 4; // Includes SECAM (8); still shares the same option byte.
     constexpr Options() : triggerLinesOnFocus(false), cvbsChannel(0), cvbsSystem(0) {}
     uint8_t eyePacked2 = 0;
     // The time/div a held record is shown at: the next capture's, chosen in HOLD (issue #7), so the

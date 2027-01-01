@@ -2016,9 +2016,14 @@
         "cvbs_enable": "Activer",
         "cvbs_apply": "Appliquer",
         "cvbs_system": {"full": "Système couleur", "short": "Système"},
+        "cvbs_full_screen": {"full": "Plein écran", "short": "Plein"},
         "cvbs_source": "Source",
         "cvbs_setup": "Réglage CVBS",
-        "cvbs_setup_notice": "Applique : entrée choisie seule\n1X, 500mV/div, 500us/div\n512K, Enregistrement plus long",
+        "cvbs_setup_notice": {
+            "full": "Applique : entrée choisie seule\n1X, 500mV/div, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC inversé",
         "cvbs_record_unavailable": "Mémoire 512K indisponible",
         "cvbs_waiting": "CVBS : attente de trame",
         "controls_eye": "Œil",

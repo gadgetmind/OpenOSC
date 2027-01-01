@@ -977,6 +977,7 @@ private:
     static constexpr uint32_t UnusedMs = 10000; // No key this long: the block cache may flush (BlockDevice::service).
     uint32_t hiddenAt_ = 0xffff0000U;
     uint32_t fpsAt_ = 0, fpsFlushes_ = 0, fps_ = 0;
+    bool fpsCvbs_ = false;
     double counterRate_ = -1; bool counterStale_ = true; // The top bar's counter as last drawn.
     // The run profile as the top bar's glyph last read it: ClockControl::activeMode() again only when
     // ClockControl::changes() moved (a change, its rollback or fallback, Remote), never each pass.

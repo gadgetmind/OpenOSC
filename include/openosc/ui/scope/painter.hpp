@@ -40,6 +40,8 @@ public:
         : layer_(layer), frame_(frame), area_(plotArea(frame, model.options())), model_(model), palette_(palette), inlineScales_(inlineScales),
           trigger_(trigger), bottomInset_(bottomInset), counterHeight_(counterHeight), noteHeight_(noteHeight) {}
     void draw();
+    // Reuse the decoded preview at another size, without projecting or decoding again.
+    static void cvbsPicture(lv_layer_t *layer, const lv_area_t &area);
     static lv_area_t plotArea(const lv_area_t &frame, const Options &options) {
         const auto fitted = PlotFrame::fit(PlotFrame::plotWidth(lv_area_get_width(&frame)),
                                            PlotFrame::plotHeight(lv_area_get_height(&frame)), options.usesSquareGrid());

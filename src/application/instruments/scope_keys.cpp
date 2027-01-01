@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/application/controller.hpp"
 #include "openosc/application/menu_rows.hpp"
 #include "openosc/i18n/text.hpp"
@@ -10,6 +11,8 @@
 #include "openosc/ui/scope/trace_move.hpp"
 #include "openosc/ui/scope/view_zoom.hpp"
 #include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -332,13 +335,17 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
     }
     syncCursorFocus();
     syncZoomFocus();
+    if ((keys & Keypad::F1) && view_.waveform().options().mode == plot::Mode::Cvbs) {
+        if (!(repeated & Keypad::F1)) { view_.toggleCvbsPicture(); dataRefresh_=true; }
+        return;
+    }
     // F3 (issue #95): from another card only the Trigger card; on it each tap the next mode, Auto,
     // Normal, Single (held: staged for the next RUN). The source is in its menu.
     if (keys & Keypad::F3) {
         if(view_.waveform().options().mode==plot::Mode::Cvbs) {
             if(!(repeated & Keypad::F3)) {
                 using namespace plot::cvbs_poc;
-                colourMode(ColourMode((unsigned(colourMode())+1)%3));
+                colourMode(nextMode(colourMode()));
             }
             return;
         }
@@ -349,7 +356,7 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
     if ((keys & Keypad::F2) && view_.waveform().options().mode == plot::Mode::Cvbs) {
         if (!(repeated & Keypad::F2)) {
             auto options = view_.waveform().options();
-            options.cvbsSystem = (options.cvbsSystem + 1) % 3;
+            options.cvbsSystem = (options.cvbsSystem + 1) % plot::cvbs_colour::SystemCount;
             view_.waveform().configure(options);
             queuePlotSave(now); // The same saved choice as the CVBS setup screen.
             dataRefresh_ = true; // Re-decode the held record too; acquisition stays unchanged.
@@ -377,7 +384,15 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
         return;
     }
     holdKeys(keys, now);
-    if (keys & Keypad::Relative) view_.scopeFooterPage(); // REL has no other Scope use; its hold is power.
+    if (keys & Keypad::Relative) {
+#if OPENOSC_ADC_TIMING_TEST && OPENOSC_CVBS_PROFILE
+        if(view_.waveform().options().mode==plot::Mode::Cvbs && plot::cvbs_profile::visible) {
+            if(!(repeated & Keypad::Relative)) scope::adcTimingTest.next();
+            dataRefresh_=true; // HOLD redraws the choice, without acquiring/relabeling its record.
+        } else
+#endif
+            view_.scopeFooterPage(); // Its hold remains power; CVBS full-screen is on F1.
+    }
     if (keys & Keypad::F1) cycleScopeTrace(plot::Focus::Scale);
     if (keys & Keypad::F2) cycleScopeTrace(plot::Focus::Position);
     setScopeFocus(focus_);
@@ -496,6 +511,12 @@ bool ApplicationController::scopeScreen() const {
 // it (Cancel: its release before the hold, the countdown hidden); its hold, or its release once the
 // setup has ended, gives nothing, never Zoom & Pan or a new setup.
 void ApplicationController::scopeAutoKeys(const KeyEvents &events, uint32_t now) {
+    // CVBS owns acquisition and field selection. Ignore the entire AUTO stroke,
+    // including long press, without resetting a held picture or changing setup.
+    if (view_.waveform().options().mode==plot::Mode::Cvbs) {
+        autoKey_.cancel();
+        return;
+    }
     using Action = ScopeAutoKey::Action;
     const auto action = autoKey_.events(events, now, scopeScreen(), autoBusy());
     if (action == Action::None) return;
@@ -511,6 +532,10 @@ void ApplicationController::scopeAutoKeys(const KeyEvents &events, uint32_t now)
 }
 int ApplicationController::scopeAutoCountdown(uint32_t now, bool powerHeld) {
     if (powerHeld || !scopeScreen()) autoKey_.cancel(); // REL takes the stroke; a panel or another screen ends it.
+    if (view_.waveform().options().mode==plot::Mode::Cvbs) {
+        autoKey_.cancel();
+        return -1;
+    }
     return autoBusy() ? -1 : autoKey_.percent(now); // During Auto Setup a hold does nothing.
 }
 const char *ApplicationController::scopeAutoHint() const {

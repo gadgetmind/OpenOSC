@@ -37,7 +37,9 @@ public:
     void scopeCounters(const scope::CounterSnapshot &snapshot) { scope_.counters(snapshot); }
     bool scopeReadouts(const scope::ReadoutResult &result, const ui::ReadoutState &state) { return scope_.readouts(result, state); }
     bool scopeReadoutsPainted() const { return scope_.readoutsPainted(); }
-    void scopeFooterPage() { scope_.nextFooterPage(); }
+    void scopeFooterPage() { scope_.nextFooterPage(); refreshCvbsPicture(); }
+    void toggleCvbsPicture(); // F1: presentation only, independent of the REL information page.
+    bool cvbsPictureOnly() const { return cvbsPicture_ && !lv_obj_is_hidden(cvbsPicture_); }
     // The cursor lines and the active one: the plot and the values in the footer take them at once.
     void cursorLines(const plot::CursorOptions &cursors);
     void cursorFocus(plot::CursorLine line);
@@ -235,6 +237,8 @@ private:
     ui::RecordOverview overview_;
     ui::PowerHoldOverlay powerHold_;
     void refreshIndicators();
+    void refreshCvbsPicture();
+    lv_obj_t *cvbsPicture_ = nullptr; // Presentation only: no second decoded image or capture.
     void paintWireless(); // The wireless glyph's ink: muted while Idle, the accent otherwise.
     bool wirelessShown() const { return wireless_ != companion::Wireless::Hidden; }
     bool overviewShown() const { return mode_ == MeasurementMode::Oscilloscope && !bodeHeader_; }
@@ -243,7 +247,7 @@ private:
     void paintClock();
     static void drawClock(lv_event_t *event);
     int statusRight_ = -1; // The pill edge the indicators were last laid out for.
-    bool fpsWanted_ = false, fpsVisible_ = false;
+    bool fpsWanted_ = false, fpsVisible_ = false, cvbsPictureWanted_ = false;
     lv_obj_t *clock_ = nullptr;
 #ifdef OPENOSC_APPLICATION
     ui::BodeView &bode_ = ui::bodeView(); // ITCM: outside main()'s stack frame.

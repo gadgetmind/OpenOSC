@@ -37,6 +37,9 @@ struct StatusBarLayout {
     // "SGL WAIT"; a wider state hides it.
     static constexpr int EdgeWidth = 8, LevelWidth = 58, TriggerWidth = EdgeWidth + Tight + LevelWidth;
     static constexpr Column Trigger{Fps.x - Gap - TriggerWidth, TriggerWidth};
+    // CVBS has a shorter RUN/STOP state and no trigger glyph. Spell out the
+    // input, so a numeric channel badge cannot merge visually into the rate.
+    static constexpr Column VideoInput{Trigger.x - 20, TriggerWidth + 20};
     static constexpr Column edge(Column trigger) { return {trigger.x, EdgeWidth}; }
     static constexpr Column level(Column trigger) { return {trigger.x + EdgeWidth + Tight, LevelWidth}; }
     // The run profile glyph (Settings > Display > Clock indicator, ProfileGlyph 5 x 7, GitHub #47): just

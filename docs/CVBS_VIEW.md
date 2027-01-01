@@ -1,140 +1,127 @@
-# CVBS picture view
+# CVBS view: settings and limits
 
-**Analyze → Display → View → CVBS** shows a 256 × 144 diagnostic picture from
-the selected input (CH1 or CH2). It supports greyscale, PAL and NTSC-M colour, and reports basic signal
-timing. The waveform views, Eye and Video Trigger remain separate features.
+See the [README](../README.md) for installation, supported formats and controls.
+CVBS 1.1 is a diagnostic preview; its update rate is independent of the source's
+field rate. EYE, waveform views and Video Trigger remain separate features.
 
-## Setup and controls
+## Acquisition
 
-Select **Analyze → Display → View → CVBS** to open one setup screen:
+Enable/Apply selects one input, 1X, 500 mV/div, 500 µs/div, 512K points and
+**Analyze → Acquisition → Deep memory → Longer record**. Coupling and vertical
+offset are retained; match the probe factor to the actual connection.
+Cancel leaves the applied settings unchanged. Enable/Apply preserves HOLD, so
+resume acquisition to obtain samples using the new settings.
 
-- **Enable** applies the settings and closes the menu onto the CVBS picture.
-- **Source** selects CH1 or CH2; only the chosen input will be enabled.
-- **Colour system** selects Auto (default), PAL or NTSC. The selected system
-  must still pass burst/carrier validation; forcing it does not manufacture a
-  lock or permit unsupported standards. Measured scan timing remains independent.
+| CPU/ADC mode | Approximate rate with the recommended settings |
+|---|---:|
+| 200/100 MHz | 12.5 MS/s |
+| 250/125 MHz | 12.5 MS/s |
+| 280/140 MHz | 12.727 MS/s |
+| 360/90 MHz | 12.857 MS/s |
 
-The notice below the choices lists the applied acquisition settings: selected
-input only, 1X probe, 500 mV/div, 500 µs/div, **Record memory = 512K points** and
-**Deep memory = Longer record**. Trigger source follows the selected input.
-Coupling, vertical offset, trigger type and trigger mode remain unchanged.
-Match 1X to the actual connection. Enable preserves HOLD; resume to acquire a
-fresh record if needed. Source/system choices are drafts until Enable. Back
-cancels the whole setup without changing the applied settings.
+CVBS never changes the CPU clock. At 360/90 it uses the tested inverted ADC
+clock edge for this acquisition plan; at other supported modes it uses Normal.
+This follows clock changes at a safe capture start and applies on startup into
+a saved CVBS view. Ordinary acquisition's clock policy returns on exit.
 
-**Analyze → Display** keeps its usual name and View entry. While CVBS is active,
-selecting **View → CVBS** again reopens the same screen with **Apply** at the top.
-Apply reapplies the listed settings,
-including 500 mV/div on the selected source, avoiding an old CH2 range that clips
-the video. The source and system choices are saved with the plot/theme options.
+The initial long record establishes video timing. Qualified PAL/NTSC-family and
+SECAM captures can then overlap acquisition and decoding in two guarded slots.
+Both Fast and HQ benefit. Unsupported capture plans and uncertain timing use
+serial acquisition; 405/819-line acquisition remains serial.
 
-Leaving the CVBS View restores the previous **Record memory** and **Deep memory**
-settings from before Enable/Apply. Later manual edits to either setting
-are retained, independently. Restoration preserves HOLD and waits if a transfer
-temporarily owns the capture. Cancelling setup does not arm a
-restore. The previous values are kept for this powered session only; restarting
-in a saved CVBS view does not recover settings from before the restart.
+Ordinary scope trigger searching/waiting is bypassed in CVBS. There is no need
+to configure Video Trigger or find a particular trigger voltage. Saved trigger
+settings remain available when returning to the ordinary scope view.
 
-A higher CPU clock can give faster updates; CVBS never changes it automatically.
-The latest bounded-recovery build has been tested with the same noisy PAL camera
-at 200, 250, 280 and 360 MHz. The user reports stable colour at all four and more
-than 10 FPS at 280/140 MHz. CH2 was confirmed working after matching its range to CH1; the combined SETUP2
-setup was also confirmed working. The integrated v0.24.7 build has since been
-confirmed working on the ZT703S with the live 625/50 PAL source.
+Only the selected input should be enabled. Enabling both changes the capture
+plan and can reduce the per-channel rate below that needed for colour. Arbitrary
+timebases and record depths are not guaranteed to work. If settings have changed,
+reopen CVBS setup and Apply; if changing source on HOLD, resume to capture it.
 
-Enabling both inputs splits the record budget and changes the acquisition plan.
-At the recommended timebase this can lower the per-channel sample rate below the
-colour decoder's 12 MS/s minimum, while greyscale remains usable. For example,
-at 280 MHz and 500 µs/div the acquisition planner gives 12.727 MS/s with one
-input, but 6.364 MS/s with two. Enable/Apply therefore disables the unused input. Switching while on HOLD cannot manufacture a
-record for a previously disabled input: resume acquisition to see that input.
+On exit, Record memory and Deep memory return to their values before Enable/Apply,
+except for either setting subsequently edited by the user. This undo lasts for
+the powered session; it does not restore values from before a restart.
 
-The decoder finds sync in the captured record; it does not require a hardware
-Video Trigger. Auto trigger can provide records even without a trigger event.
-Normal or Single mode still needs a suitable hardware trigger to acquire a
-record. At the tested 12.5 MS/s, 512K points cover about 42 ms, enough for two
-consecutive field boundaries and a complete field between them.
+## Picture and readouts
 
-- **F2** cycles **Auto → PAL → NTSC → Auto**. It changes the same saved colour-system
-  choice as setup, without reapplying acquisition settings. It also works on HOLD.
-- **F3** cycles **Fast → Off → HQ → Fast**. Fast is the startup default. Off
-  displays greyscale; colour identification still runs. HQ uses a longer filter.
-  An asterisk means colour was requested but the picture fell back to greyscale.
-- A short press of the **power/REL button** cycles the normal readout area.
-  CVBS supplies its own signal readouts instead of the selected Measurements.
-- **HOLD** freezes the capture and picture. F4 remains **Analyze / CVBS**.
-- The view saves through the normal plot/theme settings and returns after
-  normal power-off and restart. Colour quality is a session choice. Older
-  firmware loads these plot settings as Y-T.
+Colour HQ is the startup default; quality selection lasts for the session.
+Fast favours responsiveness. HQ uses more filtering and combines the source
+lines covered by a preview row, preserving thin detail and reducing flicker.
+PAL/NTSC Colour HQ also uses selective line-to-line chroma filtering to reduce
+false colour. SECAM uses its own FM colour decoder. Mono modes still identify
+colour encoding when evidence is available.
 
-The readouts show PAL/NTSC when supported burst evidence identifies the colour
-system, lock status, horizontal frequency and approximate vertical frequency
-(`V~`). The other page shows the 625/50 or 525/60 timing family and **Interlaced**
-when multiple records agree. Whole-line 262/263- and 312/313-line sources can
-instead show **240p / 288p** and **Progressive** after three distinct agreeing
-records. Reprocessing a held record does not add evidence. The 525/60 label
-includes nominal 59.94 Hz signals.
-Timing family alone does not identify colour encoding. Missing evidence is
-reported as unknown; an absent burst does not prove the source is monochrome.
-Loss of usable sync shows **CVBS: waiting for field**.
+HQ prefers Field 1 on interlaced input. Its `/1` suffix is a preference, not a
+claim that every accepted capture is that field; `?` indicates fallback. The
+wait is bounded, and unknown/progressive inputs do not wait for a preferred
+field. Confirmed progressive signals omit the suffix. `*` means colour was
+requested but the current picture was decoded as monochrome.
 
-A shorter record with one usable vertical-sync train can show a **Partial**
-preview. It uses the portions before and after that boundary in the same
-capture, clears unavailable rows, and never fills them from an older picture.
-Joining adjacent field portions can show a seam on motion; it is not
-deinterlacing. H and supported burst encoding can still be identified, but V
-rate, raster and scan type remain unknown without two usable boundaries.
-Longer record remains the recommendation for complete timing information.
+Full screen hides the status bar, information and soft-key labels; F1 returns
+to the normal view. It includes additional bottom picture rows, so it can cost
+more processing. For PAL/NTSC-family full-screen pictures, incomplete records
+are rejected rather than joining the bottom from a neighbouring field. Switching
+to full screen on an older held short capture may require a fresh RUN capture.
+Vertical blanking and caption lines are excluded. This is not full-frame
+interlace reconstruction.
 
-## Tested scope and current limits
+REL cycles video information rather than the ordinary Measurements selection:
+colour identity/lock, line frequency, vertical timing, raster family and scan
+type. Interlaced/progressive identification needs consistent observations from
+multiple distinct records. HOLD redraws do not add evidence. `525/60` includes
+nominal 59.94 Hz sources. Scan timing alone does not establish colour encoding.
 
-PAL greyscale/colour, source loss/reconnection, Off/HQ/Fast, view switching and
-saved-view restart have been exercised on a ZT703S with a live 625/50 CCTV camera.
-NTSC-M, 240p/288p and the new short-record handling have host-side coverage, not
-new physical-source tests. A locally held 22.5 MS/s PAL failure record also
-produced a partial mono or colour preview; camera recordings are not distributed with this branch.
-The picture below is a camera view of a hand-held printed Test Card F, not a
-calibrated video generator. Its frame-rate reading is illustrative.
+A usable short capture can show **Partial** without proving vertical timing.
+Brief partial captures may retain recently established timing; sustained partial
+captures clear it. Source/context changes and loss of usable sync clear stale
+information. “Waiting for field” means decoding found no usable field; it does
+not establish whether an electrical signal is absent.
 
-![ZT703S displaying a PAL camera view of a printed Test Card F](../.github/images/cvbs-test-card.png)
+The status bar shows RUN/STOP and the displayed record's input/sample rate.
+The FPS counter counts fresh pictures presented, averaged over about one second;
+UI redraws and repeated processing of a held capture do not count. HOLD or signal
+loss settles to zero. Wi-Fi activity and other work can affect update rate.
+Auto Range is disabled for both tap and hold in CVBS.
 
-SECAM, PAL-M/N/60, NTSC 4.43, 31 kHz 480p/576p and deinterlacing are not
-implemented. NTSC colour currently assumes NTSC-M's 7.5 IRE black setup;
-zero-setup sources decode with a black-level error. Burst cannot establish the
-source's black setup, and there is not yet a user control for it.
-Brightness/contrast/hue controls and calibrated video-level measurements are
-also future work. Other scope models and a wider range of real sources need
-testing. The initial acquisition settings intentionally constrain sample rate
-and record duration; arbitrary timebases or two-channel captures may not decode.
+## Limits and testing
 
-## Implementation and host checks
+- NTSC-J requires manual selection to choose zero black setup; Auto cannot
+  reliably distinguish it from NTSC-M. PAL-N denotes combination-N at 3.582056 MHz.
+- SECAM-625 colour requires line identification. Field-identification-only
+  sources are not supported.
+- 31 kHz 480p/576p, complete interlaced-frame reconstruction, brightness/contrast/
+  hue controls and calibrated video-level measurements are not implemented.
+- The author has tested CVBS 1.1 on a ZT703S. Development testing includes a PAL
+  camera and generated PAL/NTSC variants, SECAM and legacy monochrome. Independent
+  sources and other hardware still need wider testing.
 
-The decoder uses `FrameView` for corrected samples in linear, banked and wrapped
-captures. Its bounded sync scan, line selection and PAL/NTSC colour path use
-existing plot storage and two transient FFT scratch buffers; CVBS, FFT and Eye
-are mutually exclusive projections. Ordinary measurement jobs are suspended in
-CVBS. No full-resolution video frame is allocated separately.
+Public host regressions synthesize signals; no camera RAWs or personal recordings
+are required or included. They exercise sync, colour, scan evidence, source
+changes, partial/wrapped captures, buffer guards and settings restoration. Host
+performance is not a measurement of hardware FPS.
 
-The 1 KiB level-acquisition histogram resides in the plot's AXI workspace and
-is cleared before use; it has no flash initializer. The steady-state sync and
-picture loops are unchanged by that placement, preserving the 48 KiB DTCM stack
-reserve on current main.
+## Building and host checks
 
-The normal builds disable `OPENOSC_CVBS_PROFILE`. Defining it as 1 enables the
-optional stage timings. The decoder tests generate pulse schedules and picture
-patterns locally, including partial vertical sync, short records, whole-line
-240p/288p timing, burst phase/frequency errors, modest noise/hum, black setup,
-live source changes and capture-layout cases. These need no camera recording.
-The public regression suite uses generated signals only; no camera RAWs,
-SCPI sample dumps or personal recordings are included. These host checks do not
-run as part of a firmware build.
+The normal source configuration enables field synchronization and guarded
+capture overlap. Profiling, flow trace and ADC experiment controls default off.
+The user FPS display is retained. No private configuration is required.
+
+English-only ZT703S firmware:
 
 ```sh
-OPENOSC_RELEASE_LANGUAGE=en pio test -e native -f test_cvbs_poc -f test_cvbs_memory -f test_video_trigger -f test_footer_pages
+OPENOSC_RELEASE_LANGUAGE=en pio run -e firmware
+```
+
+Selected host checks (with the normal PlatformIO native dependencies installed):
+
+```sh
+OPENOSC_RELEASE_LANGUAGE=en pio test -e native -f test_cvbs_poc -f test_cvbs_memory -f test_video_phase_lock -f test_footer_pages
 OPENOSC_RELEASE_LANGUAGE=en pio test -e native_ui -f test_ui_plot_scale
 python3 scripts/i18n.py check
 python3 scripts/test_ui_screens.py
+python3 scripts/test_cvbs_scpi.py
 ```
 
-Host decoder time does not measure Cortex-M7 cycles, acquisition latency or
-instrument FPS. Hardware checks and synthetic coverage are reported separately.
+The last command builds a diagnostic parser test on the host; it does not enable
+trace commands in the released firmware. The published installer is English-only;
+UI layout checks cover the repository's supported locales separately.

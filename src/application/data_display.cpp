@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/application/controller.hpp"
 #include "openosc/application/theme_browser.hpp"
 #include "openosc/ui/editors/theme_list.hpp"
@@ -6,7 +7,17 @@
 #include "openosc/decode/table_text.hpp"
 #include "openosc/ui/scope/column_cache.hpp"
 #include "openosc/ui/scope/format.hpp"
+#include "openosc/ui/scope/cvbs_picture_counter.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
+#include "openosc/ui/scope/cvbs_checkpoint.hpp"
+#include "openosc/acquisition/cvbs_capture_sync.hpp"
+#include "openosc/acquisition/adc_timing_test.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
+#if OPENOSC_CVBS_CAPTURE_SYNC
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
+#endif
 #include "openosc/platform/clocks.hpp"
+#include "openosc/platform/board.hpp"
 #include "openosc/ui/fps_trials.hpp"
 #if defined(__arm__)
 #include "openosc/companion/link.hpp"
@@ -41,6 +52,23 @@ bool ApplicationController::inactiveWirelessPage() const {
 // offset measurement neither, nor held by the settle window its own confirmation left. Both still
 // wait while a host enumerates (bounded; a measurement past its deadline ends as Timeout).
 void ApplicationController::pauseHiddenCapture(uint32_t now, bool enumerating) {
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    const auto &options=view_.waveform().options();
+    uint8_t wanted=0;
+#if OPENOSC_CVBS_FIELD_LOCK
+    wanted=plot::cvbs_poc::isHigh(plot::cvbs_poc::colourMode()) ? plot::cvbs_poc::preferredField() : 0;
+#endif
+    scope::cvbsCaptureSync.configure(state_.mode==MeasurementMode::Oscilloscope &&
+        options.mode==plot::Mode::Cvbs && !recorder_ && !autoBusy() && !bodeOwns(),
+        scope::Channel(options.cvbsChannel),wanted,true);
+#if OPENOSC_ADC_TIMING_TEST
+    // The test choice is session-only and is forgotten on leaving CVBS.
+    scope::adcTimingTest.enable(state_.mode==MeasurementMode::Oscilloscope &&
+        options.mode==plot::Mode::Cvbs && !recorder_ && !autoBusy() && !bodeOwns());
+#endif
+#endif
+    if(state_.mode!=MeasurementMode::Oscilloscope || view_.waveform().options().mode!=plot::Mode::Cvbs)
+        scope::cvbsAdcClock.leave();
     const bool wirelessIdle = inactiveWirelessPage();
     const bool measuring = data_.interleaveMeasurement().active()
 #if OPENOSC_BOARD == 703
@@ -162,6 +190,9 @@ void ApplicationController::prepareColumns() {
     if (!rendering_ || state_.mode != MeasurementMode::Oscilloscope || panel_ != Panel::None || state_.settingsOpen || !uiReady_ ||
         data_.scopeHeld() || !view_.traceDrawn()) return;
     const auto &model = view_.waveform().model();
+    // CVBS has its own pixels and capture pipeline. Even a declined column
+    // preparation would acquire/annotate a record and retain an unused lease.
+    if (model.options().mode == plot::Mode::Cvbs) return;
     if (model.storage().persistence.phosphor() && model.phosphorMask()) return;
     if (!ahead_.valid()) {
         if (!data_.acquireScope(ahead_, false)) return;
@@ -201,11 +232,40 @@ void ApplicationController::displayData(uint32_t now) {
     if (recorder_) return;
     refreshSoftKeys();
     nominalNotice(now);
-    const bool rolled = uint32_t(now-fpsAt_) >= 1000; // FPS over each second, whatever is shown.
+    const bool cvbs = state_.mode == MeasurementMode::Oscilloscope && view_.waveform().options().mode == plot::Mode::Cvbs;
+#if OPENOSC_CVBS_PROFILE
+#ifdef __arm__
+    const uint32_t cadenceClock=SystemCoreClock;
+#else
+    const uint32_t cadenceClock=1000000000; // Host profile clock is nanoseconds.
+#endif
+    plot::cvbs_profile::cadence.context(cvbs && !scopeDataPaused(),!data_.scopeHeld(),cadenceClock);
+#if OPENOSC_CVBS_FLOW_TRACE
+    plot::cvbs_flow::trace.context(cvbs && !scopeDataPaused(),!data_.scopeHeld(),cadenceClock,plot::cvbs_flow::now());
+#endif
+#endif
+    // A completed flip may precede the next long CVBS decode. Acknowledge it
+    // now, without waiting or drawing, so the FPS window does not lag a decode.
+    if(cvbs) display_.pollCompletion(Board::milliseconds());
+    const uint32_t fpsNow=cvbs ? Board::milliseconds() : now;
+    const uint32_t frames = cvbs ? plot::cvbsPictures.pictures() : display_.flushes();
+    if (cvbs != fpsCvbs_) {
+        fpsCvbs_ = cvbs;
+        fpsAt_ = fpsNow; fpsFlushes_ = frames; fps_ = 0;
+        counterStale_ = true; // Start a new window when the counter's meaning changes.
+    }
+    const bool rolled = uint32_t(fpsNow-fpsAt_) >= 1000;
     if (rolled) {
-        const uint32_t flushes=display_.flushes();
-        fps_ = (flushes-fpsFlushes_)*1000/uint32_t(now-fpsAt_);
-        fpsFlushes_=flushes; fpsAt_=now;
+#if OPENOSC_CVBS_PROFILE
+        uint32_t scheduled=0,checked=0,matched=0;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+        const auto phase=scope::cvbsCaptureSync.stats();
+        scheduled=phase.scheduled; checked=phase.checked; matched=phase.matched;
+#endif
+        plot::cvbs_profile::cadence.window(frames-fpsFlushes_,uint32_t(fpsNow-fpsAt_),scheduled,checked,matched);
+#endif
+        fps_ = (frames-fpsFlushes_)*1000/uint32_t(fpsNow-fpsAt_);
+        fpsFlushes_=frames; fpsAt_=fpsNow;
     }
     if (prefs_.showFps == 2) { // The sample rate in Scope, redrawn when it changes (a time/div at once).
         const auto rate = data_.scopeMetadata().samplesPerSecond;
@@ -358,8 +418,10 @@ void ApplicationController::displayData(uint32_t now) {
         // The live trace keeps a projection LVGL has not drawn yet: the next record is taken once
         // that frame is presented, so every record taken is shown. A changed view, HOLD or status
         // is projected at once.
-        const bool keep = live && tracePacing_.pending() && !dataRefresh_ && !shown.needsFrame() &&
+        const bool cvbsPending=cvbs && plot::cvbs_poc::valid() && plot::cvbsPictures.awaitingDraw();
+        const bool keep = ((live && tracePacing_.pending()) || cvbsPending) && !dataRefresh_ && !shown.needsFrame() &&
                           lastScopeHold_ == data_.scopeHeld() && lastScopeStatus_ == data_.status();
+        if(cvbs && keep) plot::cvbs_flow::block(plot::cvbs_flow::Reason::PendingDraw,lastScopeSequence_);
         if (!keep && (scopeFrame(frame) || (shown.needsFrame() && shown.hasFrame() && data_.acquireShownScope(frame, shown.metadata())))) {
             const auto sequence = frame.view().metadata().sequence;
             if (dataRefresh_ || lastScopeSequence_ != sequence || lastScopeHold_ != data_.scopeHeld() ||
@@ -367,9 +429,27 @@ void ApplicationController::displayData(uint32_t now) {
                 dataAt_ = now;
                 followNextCapture(frame.view().metadata());
                 showTrigger(&frame.view().metadata());
+#if OPENOSC_CVBS_OVERLAP
+                struct Checkpoint {
+                    ApplicationController &app;
+                    plot::CvbsCheckpoint gate;
+                } checkpoint{*this,plot::CvbsCheckpoint(Board::milliseconds())};
+                scope::cvbsCaptureSync.prefetch([](void *p) {
+                    auto &check=*static_cast<Checkpoint*>(p);
+                    const uint32_t now=Board::milliseconds();
+                    if(!check.gate.due(now)) return;
+                    // capture() is foreground projection, outside LVGL drawing.
+                    // Acknowledge only: no render, UI/input dispatch or recursion.
+                    check.app.display_.pollCompletion(now);
+                    check.app.data_.prefetchCvbs();
+                },&checkpoint);
+#endif
                 view_.capture(frame.view(), data_.scopeHeld(), selectedChannel_, data_.status());
+#if OPENOSC_CVBS_OVERLAP
+                scope::cvbsCaptureSync.prefetch(nullptr,nullptr);
+#endif
                 if (following) tracePacing_.projected(sequence, display_.presented(), now);
-                if (live) display_.refreshSoon(); // Drawn when the back buffer is free.
+                if (live || cvbs) display_.refreshSoon(); // Drawn when the back buffer is free.
                 lastScopeSequence_ = sequence;
                 lastScopeHold_ = data_.scopeHeld();
                 lastScopeStatus_ = data_.status();

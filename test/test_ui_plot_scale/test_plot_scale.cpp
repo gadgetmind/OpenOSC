@@ -121,21 +121,23 @@ void test_unknown_or_invalid_exact_mode() {
 void test_cvbs_source_persistence_and_old_settings() {
     plot::Options options, loaded;
     options.cvbsChannel=1;
-    options.cvbsSystem=2;
     options.triggerLinesOnFocus=true;
     DynamicJsonDocument doc(8192);
-    PlotJson::encode(doc.to<JsonObject>(),options);
-    TEST_ASSERT_TRUE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
-    TEST_ASSERT_EQUAL_UINT8(1,loaded.cvbsChannel);
-    TEST_ASSERT_EQUAL_UINT8(2,loaded.cvbsSystem);
-    TEST_ASSERT_TRUE(loaded.triggerLinesOnFocus);
+    for(unsigned system=0;system<plot::cvbs_colour::SystemCount;++system) {
+        options.cvbsSystem=system;
+        PlotJson::encode(doc.to<JsonObject>(),options);
+        TEST_ASSERT_TRUE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
+        TEST_ASSERT_EQUAL_UINT8(1,loaded.cvbsChannel);
+        TEST_ASSERT_EQUAL_UINT8(system,loaded.cvbsSystem);
+        TEST_ASSERT_TRUE(loaded.triggerLinesOnFocus);
+    }
     doc.remove("cvbs_channel");
     doc.remove("cvbs_system");
     TEST_ASSERT_TRUE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
     TEST_ASSERT_EQUAL_UINT8(0,loaded.cvbsChannel);
     TEST_ASSERT_EQUAL_UINT8(0,loaded.cvbsSystem);
     TEST_ASSERT_TRUE(loaded.triggerLinesOnFocus);
-    doc["cvbs_system"]=3;
+    doc["cvbs_system"]=plot::cvbs_colour::SystemCount;
     TEST_ASSERT_FALSE(PlotJson::parse(doc.as<JsonObjectConst>(),loaded));
     doc.remove("cvbs_system");
     doc["cvbs_channel"]=2;

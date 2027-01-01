@@ -2,6 +2,7 @@
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/dma_stream.hpp"
 #include "openosc/platform/interrupts.hpp"
+#include "openosc/ui/scope/cvbs_flow_trace.hpp"
 
 namespace openosc::scope {
 FrameStore *FrameStore::active_ = nullptr;
@@ -19,7 +20,10 @@ bool FrameStore::unpublish() {
 }
 bool FrameStore::adopt(const FrameView &frame, uint8_t region) {
     if (copying_ || !frame.valid() || !region || !unpublish()) return false;
-    if (hasFrame_ && region_ != region) arena_.release(region_);
+    if (hasFrame_ && region_ != region) {
+        plot::cvbs_flow::event(plot::cvbs_flow::Event::BufferFree,latest_.metadata().sequence,region_,arena_.busy(),uint16_t(1|(unsigned(consumed_)<<8)));
+        arena_.release(region_);
+    }
     latest_ = frame; region_ = region; hasFrame_ = true; consumed_ = inspected_ = false;
     if (!mailbox_.begin() || !mailbox_.publish(latest_)) { mailbox_.cancel(); status_ = DataStatus::InvalidArgument; return true; }
     status_ = DataStatus::Ok;
@@ -29,7 +33,10 @@ bool FrameStore::drop() {
     if (mailbox_.state() == FrameMailbox::State::Leased) return false;
     if (copying_ && !halt()) return false;
     if (!unpublish()) return false;
-    if (region_) arena_.release(region_);
+    if (region_) {
+        plot::cvbs_flow::event(plot::cvbs_flow::Event::BufferFree,latest_.metadata().sequence,region_,arena_.busy(),uint16_t(2|(unsigned(consumed_)<<8)));
+        arena_.release(region_);
+    }
     region_ = 0; hasFrame_ = consumed_ = false;
     return true;
 }

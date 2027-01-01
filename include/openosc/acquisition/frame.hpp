@@ -1,6 +1,7 @@
 #pragma once
 #include "openosc/data/status.hpp"
 #include "openosc/acquisition/adc_bus_glitch.hpp"
+#include "openosc/acquisition/adc_timing_test.hpp"
 #include "openosc/acquisition/interleave_match.hpp"
 #include "openosc/acquisition/probe_attenuation.hpp"
 #include <algorithm>
@@ -75,6 +76,11 @@ struct FrameMetadata {
     // edge the settings ask for is in the data). Not part of any record or file format.
     bool forced = false;
     bool eventKnown = false, pretriggerKnown = false;
+#if OPENOSC_ADC_TIMING_TEST
+    // Uses the alignment byte before triggerShift: no larger metadata/capture
+    // nodes. Diagnostic provenance only, never serialized into RAW files.
+    AdcTimingTest::Tag adcTiming{};
+#endif
     // A triggered record whose edge is not at its configured pretrigger point (TriggerRecord::select:
     // no edge the ring holds the whole record around): triggerIndex minus that point. The view places
     // the edge where the pretrigger point is. Zero for every other record; not in any file format.

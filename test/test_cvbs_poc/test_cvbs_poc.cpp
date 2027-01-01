@@ -1,6 +1,12 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 // Host-side CVBS decoder checks. Pulse positions and widths follow the PAL
 // synthetic video-trigger fixture; picture content is an added test pattern.
 #include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
+#include "openosc/ui/scope/cvbs_levels.hpp"
+#include "openosc/ui/scope/cvbs_mono.hpp"
+#include "openosc/ui/scope/cvbs_secam_math.hpp"
+#include "openosc/acquisition/cvbs_capture_sync.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -62,9 +68,11 @@ std::vector<uint16_t> capture(double start, uint32_t count = Count, Standard sta
     }
     return data;
 }
-FrameView view(const std::vector<uint16_t> &data, bool channel=true, uint32_t rate=Rate, uint32_t sequence=0) {
+FrameView view(const std::vector<uint16_t> &data, bool channel=true, uint32_t rate=Rate, uint32_t sequence=0,
+               uint64_t timestampUs=0) {
     FrameMetadata m;
     m.sequence=sequence;
+    m.timestampUs=timestampUs;
     m.samples=m.ring=data.size(); m.layout=Layout::Linear;
     m.samplesPerSecond={rate,1}; m.channels[0].enabled=channel;
     m.channels[1].enabled=false;
@@ -73,8 +81,72 @@ FrameView view(const std::vector<uint16_t> &data, bool channel=true, uint32_t ra
 }
 std::vector<uint8_t> image(cvbs::Width*cvbs::Height);
 }
-void setUp() { cvbs::system(openosc::plot::cvbs_colour::System::Unknown); cvbs::source(scope::Channel::Ch1); cvbs::colourMode(cvbs::ColourMode::Off); cvbs::reset(); }
+void setUp() {
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    cvbsCaptureSync.configure(false,Channel::Ch1,0);
+#endif
+#if OPENOSC_CVBS_FIELD_LOCK
+    cvbs::preferredField(0);
+#endif
+ cvbs::fullPicture(false); cvbs::system(openosc::plot::cvbs_colour::System::Unknown); cvbs::source(scope::Channel::Ch1); cvbs::colourMode(cvbs::ColourMode::Off); cvbs::reset(); }
 void tearDown() {}
+
+#if OPENOSC_CVBS_CAPTURE_SYNC && OPENOSC_CVBS_FIELD_LOCK
+void test_acquisition_closed_loop() {
+    const auto stamp=[](uint64_t ns,uint32_t hz) {
+        return VideoPhaseLock::Stamp{uint32_t(ns/1000000000*hz+ns%1000000000*hz/1000000000),uint32_t(ns/1000000),hz};
+    };
+    unsigned verified=0;
+    for (auto standard : {Pal,Ntsc,Standard{Pal.line,312},Standard{Pal.line,313},
+                         Standard{Ntsc.line,262},Standard{Ntsc.line,263}})
+    for (uint32_t hz : {200000000u,250000000u,280000000u,360000000u})
+    for (unsigned ch : {0u,1u})
+    for (auto mode : {cvbs::ColourMode::Off,cvbs::ColourMode::Fast,cvbs::ColourMode::MonoHigh,cvbs::ColourMode::High})
+    for (unsigned wanted : {0u,1u,2u}) {
+        if (!cvbs::isHigh(mode) && wanted) continue; // Fast accepts either field.
+        const uint32_t rate=hz==360000000 ? 22500000 : 12500000;
+        constexpr uint32_t count=523264;
+        cvbs::source(Channel(ch)); cvbs::colourMode(mode);
+        cvbs::preferredField(wanted); cvbs::reset();
+        cvbsCaptureSync.configure(true,Channel(ch),wanted);
+        uint64_t begin=15123456789ULL+ch*11000000+wanted*3700000;
+        for (unsigned i=0;i<8;++i) {
+            FrameMetadata m; m.sequence=i+1; m.layout=Layout::Linear;
+            m.samples=m.ring=count; m.samplesPerSecond={rate,1}; m.timebaseNs=2000000;
+            m.channels[ch].enabled=true; m.channels[ch^1].enabled=false;
+            TEST_ASSERT_TRUE(cvbsCaptureSync.accepts(m));
+            uint64_t event=begin+1000000,wait=0;
+            const bool predicted=cvbsCaptureSync.phase().next(stamp(event,hz),wanted,wait);
+            if (predicted) event+=wait;
+            // Ring freeze latency changes its final window by a few samples;
+            // the hardware anchor is mapped into that exact published window.
+            const uint64_t first=event-1000000+(i%3)*300;
+            const double phase=std::fmod(first*1e-9,standard.lines*standard.line);
+            const bool progressive=standard.lines<400;
+            auto samples=progressive ? video_fixture::make(rate,count,standard.line,standard.lines,phase,
+                    video_fixture::Picture::Bar,false,ch ? .5 : 0) : capture(phase,count,standard,rate);
+            if (ch) for (auto &s:samples) s=uint16_t(s<<8);
+            m.timestampUs=first/1000;
+            const uint16_t *banks[4]{samples.data()};
+            FrameView frame(m,banks,samples.size());
+            cvbsCaptureSync.anchor(m,stamp(event,hz),int64_t((event-first)*rate/1000000000),predicted);
+            TEST_ASSERT_TRUE(cvbs::decode(frame,image.data(),image.size()));
+            if (i>=3) {
+                TEST_ASSERT_TRUE(predicted);
+                TEST_ASSERT_FALSE(cvbs::signalInfo().partial);
+                TEST_ASSERT_EQUAL(standard.lines,cvbs::signalInfo().rasterLines);
+                if (wanted && !progressive) TEST_ASSERT_EQUAL(wanted,cvbs::signalInfo().field);
+                ++verified;
+            }
+            // Irregular processing times deliberately skip different numbers
+            // of fields. They must not change selected phase or truncate data.
+            begin=first+uint64_t(count)*1000000000/rate+(i%3==0 ? 37000000 : i%3==1 ? 121000000 : 283000000);
+        }
+        cvbsCaptureSync.configure(false,Channel(ch),wanted);
+    }
+    TEST_ASSERT_EQUAL(1920,verified);
+}
+#endif
 
 void test_pal_picture_and_measured_rates() {
     const auto samples=capture(.001);
@@ -110,6 +182,61 @@ void test_input_guards() {
     TEST_ASSERT_FALSE(cvbs::decode(view(samples,false),image.data(),image.size()));
     const auto shortCapture=capture(.001,30000);
     TEST_ASSERT_FALSE(cvbs::decode(view(shortCapture),image.data(),image.size()));
+}
+void test_single_sample_sync_spikes_do_not_make_hq_black_rows() {
+    // Flat active video makes a missing resampling row unambiguous. Sweep
+    // coarse-scan alignment, sample rates and both timing families; change
+    // only one sample within an otherwise valid H pulse.
+    for(uint32_t rate : {6000000u,8000000u,12500000u,12727273u,12857143u,22500000u,28000000u})
+    for(unsigned lines : {312u,262u}) {
+        const double period=lines==312 ? Pal.line : Ntsc.line;
+        const unsigned count=std::min(Count,unsigned(rate*.042));
+        const auto clean=video_fixture::make(rate,count,period,lines,-.001,video_fixture::Picture::White);
+        cvbs::colourMode(cvbs::ColourMode::MonoHigh);cvbs::reset();
+        char context[64];std::snprintf(context,sizeof context,"rate=%u lines=%u",rate,lines);
+        TEST_ASSERT_TRUE_MESSAGE(cvbs::decode(view(clean,true,rate),image.data(),image.size()),context);
+        const auto expected=image;
+        unsigned start=unsigned(rate*(120*period+.001))+2;
+        while(start && clean[start-1]==uint8_t(-60))--start;
+        const unsigned stride=rate>=8000000 ? 8 : rate>=4000000 ? 2 : 1;
+        for(unsigned phase=0;phase<stride;++phase) {
+            auto damaged=clean;
+            const unsigned spike=((start+unsigned(rate*1.7e-6))/stride+1)*stride+phase;
+            TEST_ASSERT_EQUAL_UINT8(uint8_t(-60),damaged[spike]);
+            damaged[spike]=uint8_t(-45); // Above sync threshold, below porch.
+            cvbs::reset();
+            TEST_ASSERT_TRUE(cvbs::decode(view(damaged,true,rate),image.data(),image.size()));
+            TEST_ASSERT_EQUAL_UINT8_ARRAY(expected.data(),image.data(),image.size());
+        }
+    }
+}
+void test_sync_confirmation_is_bounded_and_does_not_fill_real_holes() {
+    constexpr uint32_t rate=12500000;
+    auto clean=video_fixture::make(rate,Count,Pal.line,312,-.001,video_fixture::Picture::White);
+    cvbs::colourMode(cvbs::ColourMode::MonoHigh);cvbs::reset();
+    TEST_ASSERT_TRUE(cvbs::decode(view(clean,true,rate),image.data(),image.size()));
+    const auto expected=image;
+    const unsigned start=unsigned(rate*(120*Pal.line+.001));
+    const unsigned spike=((start+unsigned(rate*1.7e-6))/8+1)*8;
+    auto damaged=clean;
+    // Two high samples confirm a real edge: do not conceal arbitrarily damaged
+    // sync or replace missing lines. Keep the normal HQ coverage guard.
+    damaged[spike]=damaged[spike+1]=uint8_t(-45);
+    cvbs::reset();
+    TEST_ASSERT_TRUE(cvbs::decode(view(damaged,true,rate),image.data(),image.size()));
+    TEST_ASSERT_TRUE(expected!=image);
+    bool black=false;
+    for(unsigned y=0;y<cvbs::Height;++y)
+        black|=std::all_of(image.begin()+y*cvbs::Width,image.begin()+(y+1)*cvbs::Width,[](uint8_t v){return v==0;});
+    TEST_ASSERT_TRUE(black);
+    // A high last sample on a coarse position has no confirming neighbour.
+    // End before the second V train, so the scanner cannot stop early after
+    // finding two fields. ASan checks the read while the partial preview works.
+    clean.resize(200001);
+    for(unsigned i=clean.size()-100;i+1<clean.size();++i)clean[i]=uint8_t(-60);
+    clean.back()=uint8_t(-45);
+    cvbs::reset();
+    TEST_ASSERT_TRUE(cvbs::decode(view(clean,true,rate),image.data(),image.size()));
 }
 void test_capture_phase_and_banked_wrap() {
     // Captures include ordinary line periods and cuts through vertical sync.
@@ -300,13 +427,13 @@ void test_clock_variation_missing_pulse_and_short_record() {
 // V and swinging burst. It operates on the existing video-trigger pulse fixture.
 std::vector<uint16_t> colourCapture(bool alternate=true,uint32_t rate=12500000,double start=.025,
                                   double frequency=4432700.0,double phase=.37,unsigned progressive=0,
-                                  double amplitude=10) {
+                                  double amplitude=10,Standard standard=Pal,double setup=0,double whitePerSync=7.0/3) {
     constexpr double tau=6.283185307179586;
     const auto count=std::min<uint32_t>(520192,uint32_t(rate*.04161536));
     auto data=progressive ? video_fixture::make(rate,count,Pal.line,progressive,start,video_fixture::Picture::Black) :
-        capture(start,count,Pal,rate);
+        capture(start,count,standard,rate);
     unsigned row=0;
-    for(unsigned i=1;i+uint32_t(rate*64e-6)<data.size();++i) {
+    for(unsigned i=1;i+uint32_t(rate*standard.line)<data.size();++i) {
         if(int8_t(data[i])!=-60 || int8_t(data[i-1])==-60)continue;
         unsigned end=i;while(end<data.size() && int8_t(data[end])==-60)++end;
         if(end-i<rate*3.5e-6 || end-i>rate*6.5e-6)continue;
@@ -319,7 +446,7 @@ std::vector<uint16_t> colourCapture(bool alternate=true,uint32_t rate=12500000,d
                 unsigned bar=unsigned((t-12e-6)/ (50e-6/3));
                 double r=bar==0 ? .6:0,g=bar==1 ? .6:0,b=bar==2 ? .6:0;
                 double y=.299*r+.587*g+.114*b,u=.493*(b-y),v=.877*(r-y);
-                code+=(50*7.0/3)*(y+u*std::cos(angle)+sign*v*std::sin(angle));
+                code+=50*whitePerSync*(setup+(1-setup)*(y+u*std::cos(angle)+sign*v*std::sin(angle)));
             }
             data[i+j]=uint8_t(int8_t(std::clamp(int(std::lround(code)),-128,127)));
         }
@@ -361,11 +488,14 @@ void test_colour_rates_and_borrowed_scratch() {
             // Simulate FFT/Eye occupying the unions before returning to CVBS.
             for(auto &v:scratch.real)v=123.5f;
             for(auto &v:scratch.imaginary)v=-23.5f;
-            new (&scratch.videoLine) scope::VideoLineScratch;
-            new (&scratch.videoMix) scope::VideoMixScratch;
+            for(auto &v:scratch.weights)v=7.25f;
+            scratch.windowCount=scope::SpectrumStorage::Capacity;
+            scratch.beginVideo();
+            TEST_ASSERT_EQUAL_UINT(0,scratch.windowCount);
+            std::memset(&scratch.videoArea,0xA5,sizeof scratch.videoArea);
             cvbs::colourMode(mode);cvbs::reset();
             char context[64];std::snprintf(context,sizeof context,"colour rate %u mode %u",rate,unsigned(mode));
-            TEST_ASSERT_TRUE_MESSAGE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(output.data()),output.size()*2,&scratch.videoLine,&scratch.videoMix),context);
+            TEST_ASSERT_TRUE_MESSAGE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(output.data()),output.size()*2,&scratch.videoLine,&scratch.videoMix,true,&scratch.videoArea),context);
             TEST_ASSERT_TRUE_MESSAGE(cvbs::colourActive(),context);
             for(unsigned bar=0;bar<3;++bar) {
                 unsigned pixel=output[70*cvbs::Width+42+bar*85];
@@ -469,9 +599,9 @@ void test_colour_identity_changes_and_rejects_unsupported_bursts() {
                       kind==4 ? ntscCapture(12500000,.025,3579545.45,1) :
                       kind==5 ? capture(.025,520192,Ntsc,12500000) : colourCapture(false);
             TEST_ASSERT_TRUE(cvbs::decode(view(data,true,12500000),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
-            const auto expected=kind==0 ? ColourSystem::Pal : kind==1 ? ColourSystem::Ntsc : ColourSystem::Unknown;
+            const auto expected=kind==0 ? ColourSystem::Pal : kind==1 ? ColourSystem::Ntsc : kind==2 ? ColourSystem::Ntsc443 : ColourSystem::Unknown;
             TEST_ASSERT_TRUE(cvbs::signalInfo().system==expected);
-            TEST_ASSERT_EQUAL(mode!=cvbs::ColourMode::Off && kind<2,cvbs::colourActive());
+            TEST_ASSERT_EQUAL(mode!=cvbs::ColourMode::Off && kind<3,cvbs::colourActive());
         }
         std::vector<uint16_t> blank(520192,0);
         TEST_ASSERT_FALSE(cvbs::decode(view(blank,true,12500000),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
@@ -570,7 +700,7 @@ void test_240p_288p_phase_and_scan_evidence() {
             double sum=0,weight=0;
             for(unsigned y=0;y<cvbs::Height;++y) { sum+=y*image[y*cvbs::Width+128];weight+=image[y*cvbs::Width+128]; }
             TEST_ASSERT_GREATER_THAN(0,weight);
-            const double expected=(124.5-(length<300 ? 17 : 20))*cvbs::Height/(length<300 ? 225 : 275);
+            const double expected=(124.5-(length<300 ? 19 : 23))*cvbs::Height/(length<300 ? 223 : 272);
             TEST_ASSERT_FLOAT_WITHIN(1.1,expected,sum/weight);
         }
     }
@@ -606,7 +736,8 @@ void test_partial_picture_joins_only_adjacent_capture_portions() {
         // from the adjacent field in this same record. Motion can make a seam;
         // this preview must not claim that the portions are one complete field.
         TEST_ASSERT_GREATER_THAN(240,image[20*cvbs::Width+128]);
-        TEST_ASSERT_INT_WITHIN(3,prefix ? 0 : 80,image[130*cvbs::Width+128]);
+        // Blank=-30, sync=-60: physical PAL white is +40, so code 0 is 109/255.
+        TEST_ASSERT_INT_WITHIN(3,prefix ? 0 : 109,image[130*cvbs::Width+128]);
     }
 }
 void test_missing_vertical_evidence_does_not_invent_progressive() {
@@ -628,6 +759,71 @@ void test_missing_vertical_evidence_does_not_invent_progressive() {
         if(pulse)std::fill_n(noV.begin()+100000,273,uint8_t(-60));
         TEST_ASSERT_FALSE(cvbs::decode(view(noV,true,Rate,5),image.data(),image.size()));
         TEST_ASSERT_FALSE(cvbs::signalInfo().progressive);
+    }
+}
+// Compare a short record with the same samples inside a full-field reference.
+// Horizontal stripes expose half-line mistakes which broad vertical bars hide.
+void test_hq_partial_join_preserves_measured_field_geometry() {
+    cvbs::colourMode(cvbs::ColourMode::MonoHigh);
+    for (auto standard : {Pal,Ntsc}) for (unsigned progressive : {0u,1u,2u})
+    for (unsigned parity=0;parity<(progressive ? 1u : 2u);++parity)
+    for (unsigned hphase=0;hphase<(progressive ? 2u : 1u);++hphase) {
+        const unsigned whole=standard.lines/2+(progressive==2);
+        const double period=standard.line*(progressive ? whole : standard.lines/2.0);
+        const double start=.001+parity*period;
+        auto data=progressive ? video_fixture::make(Rate,Count,standard.line,whole,start,video_fixture::Picture::White,false,hphase*.5) :
+            capture(start,Count,standard);
+        for(unsigned i=0;i<data.size();++i) if(int8_t(data[i])>=0) {
+            const unsigned row=unsigned((start+double(i)/Rate)/standard.line);
+            data[i]=uint8_t((row/3)%3*30);
+        }
+        // Deliberately retain state across scan/phase changes: a newly measured
+        // interval must replace the preceding source's geometry immediately.
+        TEST_ASSERT_TRUE(cvbs::decode(view(data,true,Rate,1),image.data(),image.size()));
+        const auto reference=image;
+        TEST_ASSERT_FALSE(cvbs::signalInfo().partial);
+        const double first=progressive || standard.lines==625 ? 0 : 3*standard.line;
+        const unsigned cut=unsigned((first+(parity+1)*period-start+.002)*Rate);
+        const unsigned length=233000;
+        TEST_ASSERT_LESS_THAN(data.size(),cut+length);
+        std::vector<uint16_t> part(data.begin()+cut,data.begin()+cut+length);
+        TEST_ASSERT_TRUE(cvbs::decode(view(part,true,Rate,2),image.data(),image.size()));
+        TEST_ASSERT_TRUE(cvbs::signalInfo().partial);
+        TEST_ASSERT_EQUAL(0,cvbs::signalInfo().fieldMilliHz);
+        TEST_ASSERT_FALSE(cvbs::signalInfo().interlaced);
+        TEST_ASSERT_FALSE(cvbs::signalInfo().progressive);
+        // These bottom rows are all from the reference field, before the short
+        // record's V boundary. Allow sampling/rounding, not a half-line shift.
+        unsigned difference=0;
+        for(unsigned y=105;y<138;++y) for(unsigned x=40;x<220;++x)
+            difference+=unsigned(std::abs(int(image[y*cvbs::Width+x])-reference[y*cvbs::Width+x]));
+        TEST_ASSERT_LESS_THAN_UINT32(33*180*2,difference);
+        // Repainting a held record must not keep changing the geometry.
+        const auto joined=image;
+        TEST_ASSERT_TRUE(cvbs::decode(view(part,true,Rate,2),image.data(),image.size()));
+        TEST_ASSERT_TRUE(image==joined);
+    }
+}
+
+void test_hq_partial_geometry_is_cleared_on_reset_and_lost_sync() {
+    cvbs::colourMode(cvbs::ColourMode::MonoHigh);
+    auto full=capture(.001);
+    for(unsigned i=0;i<full.size();++i) if(int8_t(full[i])>=0)
+        full[i]=uint8_t(((i/640)/3)%3*30);
+    const unsigned cut=210000;
+    std::vector<uint16_t> part(full.begin()+cut,full.begin()+cut+233000);
+    TEST_ASSERT_TRUE(cvbs::decode(view(part,true,Rate,1),image.data(),image.size()));
+    const auto unknown=image;
+    for(bool lose:{false,true}) {
+        TEST_ASSERT_TRUE(cvbs::decode(view(full,true,Rate,2),image.data(),image.size()));
+        TEST_ASSERT_TRUE(cvbs::decode(view(part,true,Rate,3),image.data(),image.size()));
+        TEST_ASSERT_FALSE(image==unknown); // The measured interlace fixed the join.
+        if(lose) {
+            const std::vector<uint16_t> silence(Count,0);
+            TEST_ASSERT_FALSE(cvbs::decode(view(silence,true,Rate,4),image.data(),image.size()));
+        } else cvbs::reset();
+        TEST_ASSERT_TRUE(cvbs::decode(view(part,true,Rate,5),image.data(),image.size()));
+        TEST_ASSERT_TRUE(image==unknown); // No stale scan assumption on reacquisition.
     }
 }
 void test_progressive_colour_and_live_source_changes() {
@@ -683,6 +879,74 @@ void test_colour_phase_frequency_gain_noise_and_hum() {
         }
     }
 }
+void test_colour_level_drift_is_slow_and_hold_does_not_advance_it() {
+    using openosc::plot::cvbs_colour::LevelTracker;
+    LevelTracker levels;
+    TEST_ASSERT_TRUE(levels.due(1,1,1000000,true));
+    levels.observe(-57,42,1,1,1000000);
+    TEST_ASSERT_FALSE(levels.due(1,2,1100000,true));
+    TEST_ASSERT_FALSE(levels.due(1,1,2000000,true));
+    TEST_ASSERT_FALSE(levels.due(1,2,2000000,false));
+    TEST_ASSERT_FALSE(levels.due(1,2,900000,true));
+    TEST_ASSERT_TRUE(levels.due(1,2,1250000,true));
+    levels.observe(-58,39.666667f,1,2,1250000);
+    // One-code pedestal wobble must not become a whole-picture gain jump.
+    TEST_ASSERT_FLOAT_WITHIN(.05f,-57,levels.black);
+    TEST_ASSERT_FLOAT_WITHIN(.1f,42,levels.span);
+    uint64_t now=1250000;
+    for(unsigned seq=3;seq<203;++seq) {
+        now+=250000;
+        TEST_ASSERT_TRUE(levels.due(1,seq,now,true));
+        levels.observe(-58,39.666667f,1,seq,now);
+    }
+    TEST_ASSERT_FLOAT_WITHIN(.02f,-58,levels.black);
+    TEST_ASSERT_FLOAT_WITHIN(.02f,39.666667f,levels.span);
+    const auto before=levels;
+    levels.observe(-30,80,1,203,now+60000000);
+    TEST_ASSERT_FLOAT_WITHIN(.17f,before.black,levels.black);
+    TEST_ASSERT_FLOAT_WITHIN(.4f,before.span,levels.span);
+    TEST_ASSERT_TRUE(levels.due(2,204,now+61000000,true));
+    levels.observe(-20,100,2,204,now+61000000);
+    TEST_ASSERT_EQUAL_FLOAT(-20,levels.black); TEST_ASSERT_EQUAL_FLOAT(100,levels.span);
+}
+void test_colour_pedestal_wobble_does_not_pump_picture_or_held_record() {
+    constexpr unsigned rate=12500000;
+    const auto clean=colourCapture(true,rate);
+    auto wobble=clean,bright=clean;
+    for(unsigned i=1;i+800<clean.size();++i) {
+        if(int8_t(clean[i])!=-60 || int8_t(clean[i-1])==-60)continue;
+        unsigned end=i;while(end<clean.size() && int8_t(clean[end])==-60)++end;
+        if(end-i>=rate*3.5e-6 && end-i<=rate*6.5e-6) {
+            for(unsigned j=unsigned(rate*9.2e-6);j<unsigned(rate*10.6e-6);++j)
+                wobble[i+j]=uint8_t(int8_t(clean[i+j])-1);
+            for(unsigned j=unsigned(rate*12e-6);j<unsigned(rate*62e-6);++j)
+                bright[i+j]=uint8_t(std::min(120,int(int8_t(clean[i+j]))+20));
+        }
+        i=end;
+    }
+    std::vector<uint16_t> pixels(cvbs::Width*cvbs::Height);
+    for(auto mode:{cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+        cvbs::colourMode(mode); cvbs::reset();
+        auto decode=[&](const auto &samples,unsigned seq,uint64_t now,bool live=true) {
+            TEST_ASSERT_TRUE(cvbs::decode(view(samples,true,rate,seq,now),
+                reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2,nullptr,nullptr,live));
+            TEST_ASSERT_TRUE(cvbs::colourActive());
+        };
+        decode(clean,1,1000000); const auto reference=pixels;
+        decode(wobble,2,1100000); TEST_ASSERT_TRUE(pixels==reference);
+        decode(wobble,3,2000000,false); TEST_ASSERT_TRUE(pixels==reference);
+        decode(wobble,4,1400000); const auto corrected=pixels;
+        for(unsigned i=0;i<20;++i) {
+            decode(wobble,4,1400000); TEST_ASSERT_TRUE(pixels==corrected);
+        }
+        int original[3];meanRgb(reference,42,original);
+        decode(bright,5,1500000);
+        int changed[3];meanRgb(pixels,42,changed);
+        TEST_ASSERT_GREATER_THAN(original[0]+20,changed[0]); // Real video changes remain immediate.
+        cvbs::reset(); decode(wobble,6,1600000);
+        TEST_ASSERT_FALSE(pixels==reference); // An explicit reset calibrates from the new reference.
+    }
+}
 void test_ntsc_zero_setup_is_decoded_with_documented_fixed_pedestal() {
     std::vector<uint16_t> output(cvbs::Width*cvbs::Height);
     for(double setup:{0.0,.075}) {
@@ -711,6 +975,35 @@ void test_burst_loss_and_rate_change_do_not_keep_stale_colour() {
         TEST_ASSERT_EQUAL(scenario!=1,cvbs::colourActive());
         TEST_ASSERT_TRUE(cvbs::signalInfo().system==(scenario==1 ? ColourSystem::Unknown : pal ? ColourSystem::Pal : ColourSystem::Ntsc));
     }
+}
+// A narrow off-carrier spur may dominate energy without destroying PAL phase
+// coherence. This models the captured M5 DAC-image failure, independently of
+// its picture content. Pure interference and a wrong phase signature still fail.
+void test_pal_identification_with_coherent_burst_and_spur() {
+    namespace colour=openosc::plot::cvbs_colour;
+    for(uint32_t rate:{12500000u,12857143u,22500000u}) {
+        std::vector<uint32_t> lines(36);
+        scope::VideoLineScratch scratchLine; scope::VideoMixScratch scratchMix;
+        colour::bind(&scratchLine,&scratchMix);
+        for(unsigned scenario=0;scenario<3;++scenario) {
+            std::vector<uint16_t> data(unsigned(rate*Pal.line*38),uint8_t(-10));
+            for(unsigned i=0;i<lines.size();++i) {
+                lines[i]=100+unsigned(i*rate*Pal.line);
+                for(unsigned j=unsigned(rate*5.2e-6);j<unsigned(rate*8.1e-6);++j) {
+                    const double t=double(lines[i]+j)/rate;
+                    const double swing=scenario==2 ? 0 : (i&1 ? .7853981633974483 : -.7853981633974483);
+                    const double carrier=scenario==1 ? 0 : 20*std::cos(6.283185307179586*4433618.75*t+swing);
+                    const double spur=22*std::cos(6.283185307179586*2700000*t+.23);
+                    data[lines[i]+j]=uint8_t(int8_t(std::lround(20+carrier+spur)));
+                }
+            }
+            cvbs::reset(); colour::system(ColourSystem::Pal);
+            const auto found=colour::prepare(view(data,true,rate),lines.data(),lines.size(),625,false);
+            TEST_ASSERT_TRUE(found==(scenario==0 ? ColourSystem::Pal : ColourSystem::Unknown));
+        }
+        colour::bind(nullptr,nullptr);
+    }
+    colour::system(ColourSystem::Unknown);
 }
 // Isolated burst windows exercise retry bounds independently of field finding.
 // Invalid offsets after a good first group must never be read for identification.
@@ -821,6 +1114,14 @@ void test_isolated_row_recovery_bounds_and_phase() {
             TEST_ASSERT_FALSE(colour::row(view(data,true,rate),lines[56],output,256,fast));
             lock(); blank(40); blank(41); // Both neighbours must provide evidence.
             TEST_ASSERT_FALSE(colour::row(view(data,true,rate),lines[40],output,256,fast));
+            // At the final active line only, two agreeing preceding bursts
+            // replace the unavailable following burst. A damaged predecessor
+            // still refuses colour; no evidence is carried from another frame.
+            TEST_ASSERT_TRUE(colour::row(view(data,true,rate),lines[40],output,256,fast,0,true));
+            lock(); blank(40); blank(41); blank(39);
+            TEST_ASSERT_FALSE(colour::row(view(data,true,rate),lines[40],output,256,fast,0,true));
+            lock(); blank(0);
+            TEST_ASSERT_FALSE(colour::row(view(data,true,rate),lines[0],output,256,fast,0,true));
             lock(); blank(0); // No underflow or use of stale previous-record phase.
             TEST_ASSERT_FALSE(colour::row(view(data,true,rate),lines[0],output,256,fast));
             TEST_ASSERT_FALSE(colour::row(view(data,true,rate),data.size()-20,output,256,fast));
@@ -889,14 +1190,636 @@ void test_forced_colour_system_keeps_validation_and_resets_lock() {
         TEST_ASSERT_EQUAL(System::Unknown,cvbs::signalInfo().system);
     }
 }
+void test_colour_variants_share_kernels_and_manual_selection() {
+    struct Variant { ColourSystem system; Standard scan; double carrier,setup,ratio; bool pal; };
+    const Variant variants[]={
+        {ColourSystem::NtscJ,Ntsc,3579545.454545,0,2.5,false},
+        {ColourSystem::Pal60,Ntsc,4433618.75,0,7.0/3,true},
+        {ColourSystem::Ntsc443,Ntsc,4433618.75,.075,2.5,false},
+        {ColourSystem::PalM,Ntsc,3575611.49,.075,2.5,true},
+        {ColourSystem::PalN,Pal,3582056.25,0,7.0/3,true}
+    };
+    std::vector<uint16_t> output(cvbs::Width*cvbs::Height);
+    for(auto v:variants) {
+        const auto data=v.pal ? colourCapture(true,12500000,.025,v.carrier,.37,0,15,v.scan,v.setup,v.ratio) :
+            ntscCapture(12500000,.025,v.carrier,25,false,v.setup);
+        for(auto preference:{ColourSystem::Unknown,v.system}) {
+            cvbs::system(preference);
+            for(auto mode:{cvbs::ColourMode::Off,cvbs::ColourMode::High,cvbs::ColourMode::Fast}) {
+                cvbs::colourMode(mode);cvbs::reset();
+                TEST_ASSERT_TRUE(cvbs::decode(view(data,true,12500000),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+                const auto expected=v.system==ColourSystem::NtscJ && preference==ColourSystem::Unknown ? ColourSystem::Ntsc : v.system;
+                TEST_ASSERT_EQUAL(expected,cvbs::signalInfo().system);
+                TEST_ASSERT_EQUAL(v.scan.lines,cvbs::signalInfo().rasterLines);
+                TEST_ASSERT_EQUAL(mode!=cvbs::ColourMode::Off,cvbs::colourActive());
+                if(mode==cvbs::ColourMode::Off) continue;
+                if(v.pal) {
+                    for(unsigned primary=0;primary<3;++primary) {
+                        int rgb[3];meanRgb(output,42+primary*85,rgb);
+                        TEST_ASSERT_INT_WITHIN(25,153,rgb[primary]);
+                        TEST_ASSERT_LESS_THAN(25,rgb[(primary+1)%3]);
+                        TEST_ASSERT_LESS_THAN(25,rgb[(primary+2)%3]);
+                    }
+                } else if(preference!=ColourSystem::Unknown || v.system!=ColourSystem::NtscJ) ntscBars(output,25,153,true);
+            }
+        }
+    }
+}
+
+void test_ntsc_dark_mono_uses_sync_not_picture_white() {
+    constexpr uint32_t rate=12500000;
+    auto data=ntscCapture();
+    for(unsigned i=1;i+unsigned(rate*Ntsc.line)<data.size();++i) {
+        if(int8_t(data[i])!=-60 || int8_t(data[i-1])==-60)continue;
+        unsigned end=i;while(end<data.size() && int8_t(data[end])==-60)++end;
+        if(end-i<rate*3.5e-6 || end-i>rate*6.5e-6)continue;
+        std::fill(data.begin()+i+unsigned(rate*9.2e-6),data.begin()+i+unsigned(rate*62e-6),uint8_t(-1));
+        i=end;
+    }
+    cvbs::colourMode(cvbs::ColourMode::Off);
+    TEST_ASSERT_TRUE(cvbs::decode(view(data,true,rate),image.data(),image.size()));
+    TEST_ASSERT_LESS_THAN(10,*std::max_element(image.begin(),image.end()));
+}
+void test_colour_tail_needs_active_pixels_not_whole_line() {
+    namespace colour=openosc::plot::cvbs_colour;
+    constexpr uint32_t rate=20000000;
+    auto data=colourCapture(true,rate);
+    std::vector<uint32_t> rows;
+    for(unsigned i=1;i+unsigned(rate*64e-6)<data.size();++i) {
+        if(int8_t(data[i])!=-60 || int8_t(data[i-1])==-60)continue;
+        unsigned end=i;while(end<data.size() && int8_t(data[end])==-60)++end;
+        if(end-i>=rate*3.5e-6 && end-i<=rate*6.5e-6)rows.push_back(i);
+        i=end;
+    }
+    TEST_ASSERT_GREATER_THAN(100,rows.size());
+    const auto start=rows[100];data.resize(start+unsigned(rate*62.2e-6));
+    colour::bind(nullptr,nullptr);colour::invalidate();
+    TEST_ASSERT_EQUAL(ColourSystem::Pal,colour::prepare(view(data,true,rate),rows.data(),36,625,true));
+    uint16_t output[256];
+    for(bool fast:{false,true}) TEST_ASSERT_TRUE(colour::row(view(data,true,rate),start,output,256,fast));
+    TEST_ASSERT_FALSE(colour::row(view(data,true,rate),start,output,257,true));
+    data.resize(start+unsigned(rate*61.9e-6));
+    TEST_ASSERT_FALSE(colour::row(view(data,true,rate),start,output,256,true));
+}
+// A burst over flat grey must not turn into a visible colour pattern. Include
+// Fs=3*fsc (coincident sampled notches), and live PAL/NTSC cache changes.
+void test_colour_flat_grey_and_coincident_notches() {
+    std::vector<uint16_t> output(cvbs::Width*cvbs::Height);
+    cvbs::reset();
+    for(uint32_t rate:{12500000u,13300856u,22500000u,12500000u}) {
+        for(bool ntsc:{false,true,false}) {
+            auto data=ntsc ? ntscCapture(rate) : colourCapture(true,rate,.025,4433618.75);
+            const auto line=ntsc ? Ntsc.line : Pal.line;
+            for(unsigned i=1;i+unsigned(rate*line)<data.size();++i) {
+                if(int8_t(data[i])!=-60 || int8_t(data[i-1])==-60)continue;
+                unsigned end=i;while(end<data.size() && int8_t(data[end])==-60)++end;
+                if(end-i<rate*3.5e-6 || end-i>rate*6.5e-6)continue;
+                for(unsigned j=unsigned(rate*12e-6);j<unsigned(rate*62e-6);++j)data[i+j]=40;
+                i=end;
+            }
+            for(auto mode:{cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+                cvbs::colourMode(mode);
+                TEST_ASSERT_TRUE(cvbs::decode(view(data,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+                TEST_ASSERT_TRUE(cvbs::colourActive());
+                int lo[3]={255,255,255},hi[3]={};
+                for(unsigned y=12;y<132;++y)for(unsigned x=12;x<244;++x) {
+                    const unsigned p=output[y*256+x];
+                    const int rgb[]={int(p>>11)*255/31,int((p>>5)&63)*255/63,int(p&31)*255/31};
+                    for(unsigned c=0;c<3;++c){lo[c]=std::min(lo[c],rgb[c]);hi[c]=std::max(hi[c],rgb[c]);}
+                    TEST_ASSERT_INT_WITHIN(9,rgb[0],rgb[2]);
+                }
+                TEST_ASSERT_LESS_OR_EQUAL(9,hi[0]-lo[0]);
+                TEST_ASSERT_LESS_OR_EQUAL(5,hi[1]-lo[1]);
+                TEST_ASSERT_LESS_OR_EQUAL(9,hi[2]-lo[2]);
+            }
+        }
+    }
+}
+void test_pal_vbi_is_outside_preview_crop() {
+    const auto clean=capture(.001);
+    auto vbi=clean;
+    for(unsigned i=0;i<vbi.size();++i) {
+        const double line=(.001+double(i)/Rate)/Pal.line;
+        const double field=std::fmod(line,312.5),x=line-std::floor(line);
+        if(field>=19 && field<22 && x>.19 && x<.96) vbi[i]=uint8_t(i&4 ? 65 : -10);
+    }
+    cvbs::reset();TEST_ASSERT_TRUE(cvbs::decode(view(clean),image.data(),image.size()));
+    const auto expected=image;
+    cvbs::reset();TEST_ASSERT_TRUE(cvbs::decode(view(vbi),image.data(),image.size()));
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(expected.data(),image.data(),image.size());
+}
+
+void test_ntsc_caption_and_xds_are_outside_preview_crop() {
+    std::vector<uint16_t> output(cvbs::Width*cvbs::Height);
+    // Independent line numbering: captions on 21, field-2 data on 284;
+    // picture begins on 22 / 285. Exercise both selected fields, NTSC-M/J,
+    // and shorter 22.5 MS/s records as well as complete field intervals.
+    for(unsigned rate:{12500000u,22500000u}) for(double start:{.001,.020})
+    for(double setup:{.075,0.0}) {
+        const auto clean=ntscCapture(rate,start,3579545.454545,25,false,setup);
+        auto vbi=clean;
+        unsigned changed=0;
+        for(unsigned i=0;i<vbi.size();++i) {
+            const double t=start+double(i)/rate;
+            const double line=std::fmod(t/Ntsc.line,525.0);
+            const unsigned number=unsigned(line)+1;
+            const double x=(line-std::floor(line))*Ntsc.line;
+            if((number==21 || number==284) && x>10.5e-6 && x<61e-6) {
+                vbi[i]=uint8_t(i&8 ? 65 : -10); ++changed;
+            }
+        }
+        TEST_ASSERT_GREATER_THAN(0,changed);
+        for(auto mode:{cvbs::ColourMode::Off,cvbs::ColourMode::MonoHigh,
+                      cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+            cvbs::colourMode(mode);
+            cvbs::system(setup==0 ? ColourSystem::NtscJ : ColourSystem::Ntsc);
+            cvbs::reset();
+            TEST_ASSERT_TRUE(cvbs::decode(view(clean,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+            TEST_ASSERT_EQUAL(!cvbs::isMono(mode),cvbs::colourActive());
+            const auto expected=output;
+            cvbs::reset();
+            TEST_ASSERT_TRUE(cvbs::decode(view(vbi,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+            TEST_ASSERT_EQUAL(!cvbs::isMono(mode),cvbs::colourActive());
+            TEST_ASSERT_EQUAL_UINT8_ARRAY(expected.data(),output.data(),
+                output.size()*(cvbs::isMono(mode) ? 1 : 2));
+        }
+    }
+}
+
+void test_four_picture_modes_switch_and_hold() {
+    const auto samples=colourCapture();
+    auto frame=view(samples,true,12500000,7);
+    const size_t count=cvbs::Width*cvbs::Height;
+    std::vector<uint16_t> output(count+8,0xa55a);
+    cvbs::colourMode(cvbs::ColourMode::Off);
+    for(unsigned round=0;round<2;++round) {
+        for(auto expected:{cvbs::ColourMode::Off,cvbs::ColourMode::MonoHigh,
+                           cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+            TEST_ASSERT_TRUE(cvbs::colourMode()==expected);
+            TEST_ASSERT_TRUE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(output.data()),count*2));
+            TEST_ASSERT_EQUAL(!cvbs::isMono(expected),cvbs::colourActive());
+            TEST_ASSERT_TRUE(cvbs::signalInfo().system==ColourSystem::Pal);
+            for(unsigned i=0;i<8;++i)TEST_ASSERT_EQUAL_HEX16(0xa55a,output[count+i]);
+            const auto held=output;
+            TEST_ASSERT_TRUE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(output.data()),count*2));
+            TEST_ASSERT_TRUE(held==output);
+            cvbs::colourMode(cvbs::nextMode(expected));
+            TEST_ASSERT_FALSE(cvbs::valid());
+        }
+    }
+    TEST_ASSERT_TRUE(cvbs::nextMode(cvbs::ColourMode::High)==cvbs::ColourMode::Off);
+    // Mono HQ must also work with only the one-byte picture buffer.
+    cvbs::colourMode(cvbs::ColourMode::MonoHigh);
+    TEST_ASSERT_TRUE(cvbs::decode(frame,image.data(),image.size()));
+    TEST_ASSERT_FALSE(cvbs::colourActive());
+}
+#if OPENOSC_CVBS_FIELD_LOCK
+void test_field_preference_retains_picture_and_bounds_retries() {
+    cvbs::colourMode(cvbs::ColourMode::MonoHigh); cvbs::preferredField(2);
+    const auto selected=capture(.001), other=capture(.021);
+    TEST_ASSERT_TRUE(cvbs::decode(view(selected,true,Rate,1),image.data(),image.size()));
+    TEST_ASSERT_EQUAL(2,cvbs::signalInfo().field);
+    const auto original=image;
+    for(unsigned seq=2;seq<=3;++seq) {
+        TEST_ASSERT_FALSE(cvbs::decode(view(other,true,Rate,seq),image.data(),image.size()));
+        TEST_ASSERT_TRUE(cvbs::valid()); TEST_ASSERT_TRUE(cvbs::fieldDeferred());
+        TEST_ASSERT_TRUE(image==original); TEST_ASSERT_EQUAL(2,cvbs::signalInfo().field);
+    }
+    TEST_ASSERT_TRUE(cvbs::decode(view(other,true,Rate,4),image.data(),image.size()));
+    TEST_ASSERT_FALSE(cvbs::fieldDeferred()); TEST_ASSERT_EQUAL(1,cvbs::signalInfo().field);
+    TEST_ASSERT_FALSE(cvbs::decode(view(other,true,Rate,5),image.data(),image.size()));
+    TEST_ASSERT_TRUE(cvbs::fieldDeferred());
+    TEST_ASSERT_TRUE(cvbs::decode(view(other,true,Rate,5),image.data(),image.size(),nullptr,nullptr,false));
+    TEST_ASSERT_FALSE(cvbs::fieldDeferred()); TEST_ASSERT_EQUAL(1,cvbs::signalInfo().field);
+    const auto blank=std::vector<uint16_t>(Count,uint8_t(0));
+    TEST_ASSERT_FALSE(cvbs::decode(view(blank,true,Rate,6),image.data(),image.size()));
+    TEST_ASSERT_FALSE(cvbs::valid()); TEST_ASSERT_FALSE(cvbs::displayInfo().measured);
+}
+void test_field_preference_leaves_fast_unchanged() {
+    const auto data=colourCapture();
+    std::vector<uint16_t> pixels(cvbs::Width*cvbs::Height);
+    for(auto mode:{cvbs::ColourMode::Off,cvbs::ColourMode::Fast}) {
+        cvbs::preferredField(0); cvbs::colourMode(mode);
+        TEST_ASSERT_TRUE(cvbs::decode(view(data,true,12500000,1),reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2));
+        const auto reference=pixels;
+        for(unsigned field:{1u,2u}) {
+            cvbs::preferredField(field);
+            for(unsigned seq=2;seq<6;++seq) {
+                TEST_ASSERT_TRUE(cvbs::decode(view(data,true,12500000,seq),reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2));
+                TEST_ASSERT_FALSE(cvbs::fieldDeferred()); TEST_ASSERT_TRUE(pixels==reference);
+            }
+        }
+    }
+}
+#endif
+#if OPENOSC_CVBS_OVERLAP
+void test_decode_checkpoints_preserve_pixels_and_hold() {
+    for(bool ntsc : {false,true}) {
+        const auto samples=ntsc ? ntscCapture() : colourCapture();
+        const auto frame=view(samples,true,12500000,9);
+        std::vector<uint16_t> pixels(cvbs::Width*cvbs::Height);
+        for(auto mode : {cvbs::ColourMode::Off,cvbs::ColourMode::MonoHigh,
+                         cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+            cvbs::colourMode(mode);cvbs::reset();
+            cvbsCaptureSync.prefetch(nullptr,nullptr);
+            TEST_ASSERT_TRUE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2));
+            const auto expected=pixels;
+            cvbs::reset();
+            unsigned calls=0;
+            cvbsCaptureSync.prefetch([](void *p) { ++*static_cast<unsigned*>(p); },&calls);
+            TEST_ASSERT_TRUE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2));
+            TEST_ASSERT_TRUE(pixels==expected);
+            TEST_ASSERT_GREATER_THAN(1,calls); // Every live mode services capture; HOLD never does.
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(1+(cvbs::Height+7)/8,calls);
+            calls=0;
+            TEST_ASSERT_TRUE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(pixels.data()),pixels.size()*2,nullptr,nullptr,false));
+            TEST_ASSERT_EQUAL_UINT32(0,calls); // HOLD must not arm acquisition.
+            cvbsCaptureSync.prefetch(nullptr,nullptr);
+        }
+    }
+}
+#endif
+// Independent flat-patch FM fixture. No generator tables or decoder filter
+// coefficients are used. Transient pre-emphasis is covered by host fixtures.
+std::vector<uint16_t> secamCapture(uint32_t rate,bool ident=true) {
+    auto data=capture(.0031,Count,Pal,rate);
+    double phase=.731;int previous=-1;
+    for(unsigned i=0;i<data.size();++i) {
+        const double t=.0031+double(i)/rate;
+        const int whole=int(t/64e-6),line=whole%625;
+        const double x=t-whole*64e-6;
+        if(line<5 || (line>=310 && line<318) || line>=623)continue;
+        if(previous!=whole){phase=.731;previous=whole;}
+        const bool blue=(whole&1)!=0,active=x>=12e-6 && x<62e-6;
+        const unsigned bar=unsigned(std::clamp((x-12e-6)/50e-6*3,0.,2.));
+        const double y=.75*(bar==0 ? .299 : bar==1 ? .587 : .114);
+        const double component=active ? (blue ? 1.505*((bar==2 ? .75 : 0)-y) : -1.902*((bar==0 ? .75 : 0)-y)) : 0;
+        phase+=6.283185307179586*( (blue ? 4250000 : 4406250)+component*(blue ? 230000 : 280000))/rate;
+        if(x<4.7e-6)continue;
+        const bool carrier=x>=(ident ? 5.6e-6 : 12e-6) && x<63e-6;
+        data[i]=uint8_t(int8_t(std::lround(-10+(active ? (350./3)*y : 0)+(carrier ? 14*std::cos(phase) : 0))));
+    }
+    return data;
+}
+void test_secam_line_ident_and_primary_colours() {
+    std::vector<uint16_t> output(cvbs::Width*cvbs::Height);
+    for(unsigned rate:{12500000u,22500000u}) for(auto mode:{cvbs::ColourMode::High,cvbs::ColourMode::Fast}) {
+        cvbs::reset();cvbs::colourMode(mode);
+        auto data=secamCapture(rate);
+        TEST_ASSERT_TRUE(cvbs::decode(view(data,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+        TEST_ASSERT_EQUAL(ColourSystem::Secam,cvbs::signalInfo().system);
+        TEST_ASSERT_TRUE(cvbs::colourActive());
+        for(unsigned primary=0;primary<3;++primary) {
+            int rgb[3];meanRgb(output,42+85*primary,rgb);
+            for(unsigned c=0;c<3;++c)TEST_ASSERT_INT_WITHIN(12,c==primary ? 191 : 0,rgb[c]);
+        }
+        cvbs::reset();data=secamCapture(rate,false);
+        TEST_ASSERT_TRUE(cvbs::decode(view(data,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+        TEST_ASSERT_FALSE(cvbs::colourActive());
+        TEST_ASSERT_EQUAL(ColourSystem::Unknown,cvbs::signalInfo().system);
+    }
+}
+void test_secam_pal_transition_rebuilds_borrowed_columns() {
+    constexpr unsigned rate=12500000;
+    auto fm=secamCapture(rate),pal=colourCapture(true,rate);
+    std::vector<uint16_t> baseline(cvbs::Width*cvbs::Height),output(baseline.size());
+    cvbs::colourMode(cvbs::ColourMode::High);cvbs::reset();
+    TEST_ASSERT_TRUE(cvbs::decode(view(pal,true,rate),reinterpret_cast<uint8_t*>(baseline.data()),baseline.size()*2));
+    for(unsigned repeat=0;repeat<3;++repeat) {
+        TEST_ASSERT_TRUE(cvbs::decode(view(fm,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+        TEST_ASSERT_EQUAL(ColourSystem::Secam,cvbs::signalInfo().system);
+        TEST_ASSERT_TRUE(cvbs::decode(view(pal,true,rate),reinterpret_cast<uint8_t*>(output.data()),output.size()*2));
+        TEST_ASSERT_EQUAL(ColourSystem::Pal,cvbs::signalInfo().system);
+        TEST_ASSERT_EQUAL_UINT16_ARRAY(baseline.data(),output.data(),output.size());
+    }
+}
+// Independent legacy pulse timing; absolute phase, including half-line fields.
+std::vector<uint16_t> legacyCapture(unsigned raster,double phase,unsigned rate=12500000) {
+    std::vector<uint16_t> data(Count);
+    const double h=1./(25*raster),start=raster==405 ? 16e-6 : 8.9e-6,span=raster==405 ? 80e-6 : 38e-6;
+    const double broad=raster==405 ? 40e-6 : 20e-6;
+    const unsigned pulses=raster==405 ? 8 : 6;
+    for(unsigned i=0;i<data.size();++i) {
+        const double t=phase+double(i)/rate,x=std::fmod(t,h),v=std::fmod(t,.02);
+        const bool sync=v<pulses*h/2 ? std::fmod(v,h/2)<broad : x<(raster==405 ? 9.3e-6 : 2.5e-6);
+        const bool active=x>=start && x<start+span;
+        data[i]=uint8_t(int8_t(sync ? -60 : -10+(active ? int((350./3)*(x-start)/span) : 0)));
+    }
+    return data;
+}
+void test_legacy_timing_and_monochrome() {
+    constexpr unsigned rate=12500000;
+    for(unsigned raster:{405u,819u}) {
+        const auto data=legacyCapture(raster,.0031,rate);
+        for(auto mode:{cvbs::ColourMode::High,cvbs::ColourMode::Fast,cvbs::ColourMode::MonoHigh,cvbs::ColourMode::Off}) {
+            cvbs::reset();cvbs::colourMode(mode);
+            TEST_ASSERT_TRUE(cvbs::decode(view(data,true,rate),image.data(),image.size()));
+            TEST_ASSERT_FALSE(cvbs::colourActive());
+            TEST_ASSERT_EQUAL(raster,cvbs::signalInfo().rasterLines);
+            TEST_ASSERT_UINT_WITHIN(3,raster*25,cvbs::signalInfo().lineHz);
+            TEST_ASSERT_UINT_WITHIN(10,50000,cvbs::signalInfo().fieldMilliHz);
+            TEST_ASSERT_EQUAL(raster==405 ? ColourSystem::SystemA : ColourSystem::SystemE,cvbs::signalInfo().system);
+        }
+    }
+}
+void test_secam_phase_table_error_and_symmetry() {
+    int previous=-10000;
+    for(int ratio=-1024;ratio<=1024;++ratio) {
+        const int square=ratio*ratio/1024;
+        const int polynomial=32768+square*(-10835+square*(5898+square*(-2788+square*682/1024)/1024)/1024)/1024;
+        const int angle=openosc::plot::cvbs_secam::phaseAngle(ratio);
+        TEST_ASSERT_INT_WITHIN(2,ratio*polynomial/32768,angle);
+        TEST_ASSERT_INT_WITHIN(2,int(std::lround(std::atan(ratio/1024.0)*1024)),angle);
+        TEST_ASSERT_EQUAL(-angle,openosc::plot::cvbs_secam::phaseAngle(-ratio));
+        TEST_ASSERT_GREATER_OR_EQUAL(previous,angle);previous=angle;
+    }
+}
+#if OPENOSC_CVBS_CAPTURE_SYNC && OPENOSC_CVBS_FIELD_LOCK
+void test_legacy_preferred_field_with_acquisition_enabled() {
+    for(unsigned raster:{405u,819u}) {
+        const auto a=legacyCapture(raster,.0031),b=legacyCapture(raster,.0231);
+        cvbs::reset();cvbs::colourMode(cvbs::ColourMode::MonoHigh);cvbs::preferredField(0);
+        TEST_ASSERT_TRUE(cvbs::decode(view(a,true,12500000,1),image.data(),image.size()));
+        const unsigned wanted=cvbs::signalInfo().field;TEST_ASSERT_TRUE(wanted==1 || wanted==2);
+        cvbs::preferredField(wanted);cvbsCaptureSync.configure(true,Channel::Ch1,wanted);
+        TEST_ASSERT_TRUE(cvbs::decode(view(a,true,12500000,2),image.data(),image.size()));
+        const auto reference=image;
+        for(unsigned seq=3;seq<5;++seq) {
+            TEST_ASSERT_FALSE(cvbs::decode(view(b,true,12500000,seq),image.data(),image.size()));
+            TEST_ASSERT_TRUE(cvbs::fieldDeferred());TEST_ASSERT_TRUE(cvbs::valid());TEST_ASSERT_TRUE(image==reference);
+        }
+        // Recovery remains bounded; HOLD always decodes the held record itself.
+        TEST_ASSERT_TRUE(cvbs::decode(view(b,true,12500000,5),image.data(),image.size()));
+        TEST_ASSERT_NOT_EQUAL(wanted,cvbs::signalInfo().field);
+        TEST_ASSERT_TRUE(cvbs::decode(view(b,true,12500000,6),image.data(),image.size(),nullptr,nullptr,false));
+        cvbsCaptureSync.configure(false,Channel::Ch1,0);
+    }
+}
+void test_legacy_serial_field_schedule() {
+    const auto stamp=[](uint64_t ns,uint32_t hz) {
+        return VideoPhaseLock::Stamp{uint32_t(ns/1000000000*hz+ns%1000000000*hz/1000000000),uint32_t(ns/1000000),hz};
+    };
+    for(unsigned raster:{405u,819u})
+    for(unsigned hz:{200000000u,250000000u,280000000u,360000000u})
+    for(unsigned wanted:{1u,2u}) {
+        const unsigned rate=hz==360000000 ? 12857143 : 12500000;
+        cvbs::reset();cvbs::colourMode(cvbs::ColourMode::MonoHigh);cvbs::preferredField(wanted);
+        cvbsCaptureSync.configure(true,Channel::Ch1,wanted);
+        cvbsCaptureSync.forget();
+        uint64_t begin=15123456789ULL;unsigned selected=0;
+        for(unsigned i=0;i<12;++i) {
+            FrameMetadata m;m.samples=m.ring=Count;m.layout=Layout::Linear;m.samplesPerSecond={rate,1};
+            m.sequence=i+1;m.channels[0].enabled=true;m.channels[1].enabled=false;
+            TEST_ASSERT_TRUE(cvbsCaptureSync.accepts(m));
+            uint64_t event=begin+1000000,wait=0;
+            const bool predicted=cvbsCaptureSync.phase().next(stamp(event,hz),wanted,wait);
+            if(predicted)event+=wait;
+            const uint64_t first=event-1000000+(i%3)*300;
+            auto data=legacyCapture(raster,std::fmod(first*1e-9,.04),rate);m.timestampUs=first/1000;
+            const uint16_t *banks[4]{data.data()};FrameView frame(m,banks,data.size());
+            cvbsCaptureSync.anchor(m,stamp(event,hz),int64_t((event-first)*rate/1000000000),predicted);
+            const bool decoded=cvbs::decode(frame,image.data(),image.size());
+            if(i>=3) {
+                TEST_ASSERT_TRUE(predicted);TEST_ASSERT_TRUE(decoded);
+                TEST_ASSERT_EQUAL(wanted,cvbs::signalInfo().field);
+                TEST_ASSERT_EQUAL(raster,cvbs::signalInfo().rasterLines);++selected;
+            }
+            auto banked=m;banked.layout=Layout::FourByteBanks;
+            TEST_ASSERT_EQUAL(Count,cvbsCaptureSync.windowPoints(banked,stamp(event+50000000,hz)));
+#if OPENOSC_CVBS_OVERLAP
+            TEST_ASSERT_EQUAL(0,cvbsCaptureSync.overlapPoints(m,stamp(event+50000000,hz)));
+#endif
+            begin=first+uint64_t(Count)*1000000000/rate+(i%3==0 ? 37000000 : i%3==1 ? 121000000 : 283000000);
+        }
+        TEST_ASSERT_EQUAL(9,selected);
+        // A change of raster must discard the old phase before requalification.
+        cvbsCaptureSync.legacyRaster(0);uint64_t wait=0;
+        TEST_ASSERT_FALSE(cvbsCaptureSync.phase().next(stamp(begin,hz),wanted,wait));
+        cvbsCaptureSync.configure(false,Channel::Ch1,0);
+    }
+}
+#endif
+void test_video_sync_scratch_does_not_grow_fft_or_keep_stale_mean() {
+    static SpectrumStorage storage;
+    storage.result.valid=true;storage.result.averaged=64;
+    storage.beginVideo();
+    TEST_ASSERT_FALSE(storage.result.valid);TEST_ASSERT_EQUAL(0,storage.result.averaged);
+    TEST_ASSERT_LESS_OR_EQUAL(sizeof(storage.amplitude),sizeof(storage.videoSync));
+    for(auto &v:storage.videoSync.words)v=0x55555555;
+    auto data=capture(.0031);
+    TEST_ASSERT_TRUE(cvbs::decode(view(data),image.data(),image.size(),&storage.videoLine,&storage.videoMix,false,&storage.videoArea,&storage.videoSync));
+}
+
+void test_hq_comb_borrows_only_unused_scratch_and_falls_back_at_long_lines() {
+    static SpectrumStorage storage;
+    std::vector<uint16_t> result(cvbs::Width*cvbs::Height);
+    // HQ -> Fast -> HQ -> SECAM -> oversized-line HQ: no stale overlay state.
+    for(unsigned rate:{12500000u,22500000u,30000000u}) {
+        const auto data=colourCapture(true,rate,.0398);auto frame=view(data,true,rate);
+        std::vector<uint16_t> high;
+        for(auto mode:{cvbs::ColourMode::High,cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+            storage.beginVideo();
+            std::fill(std::begin(storage.videoMix.u),std::end(storage.videoMix.u),int16_t(0x5a5a));
+            std::fill(std::begin(storage.videoMix.v),std::end(storage.videoMix.v),int16_t(0x5a5a));
+            cvbs::colourMode(mode);cvbs::reset();
+            TEST_ASSERT_TRUE(cvbs::decode(frame,reinterpret_cast<uint8_t*>(result.data()),result.size()*2,
+                &storage.videoLine,&storage.videoMix,false,&storage.videoArea,&storage.videoSync));
+            TEST_ASSERT_TRUE(cvbs::colourActive());
+            TEST_ASSERT_EQUAL(rate<30000000,openosc::plot::cvbs_colour::combAvailable());
+            if(high.empty())high=result;
+            if(mode==cvbs::ColourMode::High) TEST_ASSERT_TRUE(high==result);
+            if(mode==cvbs::ColourMode::Fast && rate<30000000) {
+                for(unsigned x=1536;x<2048;++x) {
+                    TEST_ASSERT_EQUAL_HEX16(0x5a5a,uint16_t(storage.videoMix.u[x]));
+                    TEST_ASSERT_EQUAL_HEX16(0x5a5a,uint16_t(storage.videoMix.v[x]));
+                }
+            }
+        }
+        const auto secam=secamCapture(12500000);
+        cvbs::colourMode(cvbs::ColourMode::High);cvbs::reset();
+        TEST_ASSERT_TRUE(cvbs::decode(view(secam,true,12500000),reinterpret_cast<uint8_t*>(result.data()),result.size()*2));
+        const auto expected=result;
+        cvbs::colourMode(cvbs::ColourMode::High);cvbs::reset();
+        TEST_ASSERT_TRUE(cvbs::decode(view(secam,true,12500000),reinterpret_cast<uint8_t*>(result.data()),result.size()*2));
+        TEST_ASSERT_TRUE(expected==result);
+        TEST_ASSERT_FALSE(openosc::plot::cvbs_colour::combAvailable());
+    }
+}
+
+void test_bottom_active_lines_are_visible() {
+    cvbs::fullPicture(true);
+    for(auto standard:{Pal,Ntsc})for(unsigned field:{1u,2u})
+    for(unsigned rate:{12500000u,12727273u,12857143u})
+    for(auto mode:{cvbs::ColourMode::Off,cvbs::ColourMode::MonoHigh,cvbs::ColourMode::Fast,cvbs::ColourMode::High}) {
+        const double period=standard.line*standard.lines/2;
+        const double broad=(standard.lines==525 ? 3*standard.line : 0)+2*period+(field-1)*period;
+        // Covers the same short-slot budget at 280 and 360, starting in the
+        // pre-V equalising train. NTSC retains its original 1 ms prefix.
+        const double prefix=standard.lines==625 ? .0001 : .001;
+        const double first=broad-prefix;
+        const double duration=period+(standard.lines==525 ? .002 : rate==12857143 ? 0 : .0002);
+        const unsigned count=unsigned(std::ceil(rate*duration));
+        auto data=capture(first,count,standard,rate);
+        for(unsigned i=0;i<count;++i) {
+            const double time=first+double(i)/rate,x=std::fmod(time,standard.line);
+            double after=(time-broad)/standard.line;
+            if(after<0)after+=standard.lines/2.0;
+            if(x>=12e-6 && x<62e-6 && after>=19 && after<(standard.lines==525 ? 259 : 310))
+                data[i]=uint8_t(after>=(standard.lines==525 ? 252 : 304) ? 65 : -10);
+        }
+        cvbs::colourMode(mode);cvbs::reset();
+        std::vector<uint16_t> out(cvbs::Width*cvbs::Height);
+        TEST_ASSERT_TRUE(cvbs::decode(view(data,true,rate),reinterpret_cast<uint8_t*>(out.data()),out.size()*2));
+        TEST_ASSERT_FALSE(cvbs::colourActive());
+        char message[96];std::snprintf(message,sizeof message,"raster %u field %u rate %u mode %u",standard.lines,field,rate,unsigned(mode));
+        (void)message; // A short record alone cannot establish field-rate metadata.
+        const auto *p=reinterpret_cast<const uint8_t*>(out.data());
+        for(unsigned x=80;x<180;++x) {
+            TEST_ASSERT_GREATER_THAN_MESSAGE(120,p[(cvbs::Height-1)*cvbs::Width+x],message);
+            TEST_ASSERT_LESS_THAN(40,p[(cvbs::Height/2)*cvbs::Width+x]);
+        }
+    }
+}
+#if OPENOSC_CVBS_CAPTURE_SYNC && OPENOSC_CVBS_OVERLAP
+void test_full_picture_short_slots_remain_phase_verified() {
+    for(auto standard:{Pal,Ntsc})for(unsigned wanted:{1u,2u})
+    for(unsigned clock:{280000000u,360000000u}) {
+        cvbs::fullPicture(true);cvbs::colourMode(cvbs::ColourMode::MonoHigh);cvbs::reset();
+        cvbsCaptureSync.configure(true,Channel::Ch1,wanted);
+        const Rational rate=clock==360000000 ? Rational{90000000,7} : Rational{140000000,11};
+        const auto stamp=[&](uint64_t ns) {return VideoPhaseLock::Stamp{uint32_t(ns/1000000000*clock+ns%1000000000*clock/1000000000),uint32_t(ns/1000000),clock};};
+        uint64_t now=100000000;
+        for(unsigned iteration=0;iteration<8;++iteration) {
+            FrameMetadata m;m.samples=m.ring=524288;m.layout=Layout::FourByteBanks;
+            m.samplesPerSecond=rate;m.channels[0].enabled=true;m.channels[1].enabled=false;m.sequence=iteration+1;
+            TEST_ASSERT_TRUE(cvbsCaptureSync.accepts(m));
+            const unsigned shortCount=cvbsCaptureSync.overlapPoints(m,stamp(now));
+            if(shortCount){m.samples=shortCount;m.ring=CvbsCaptureSync::SlotPoints;}
+            TEST_ASSERT_TRUE(cvbsCaptureSync.accepts(m));
+            const unsigned pos=cvbsCaptureSync.triggerPosition(m,clock);
+            const uint32_t pre=uint64_t(m.samples-1)*pos/1000;
+            uint64_t event=now+1000000,wait=0;
+            const bool predicted=cvbsCaptureSync.phase().next(stamp(event),wanted,wait);
+            if(predicted)event+=wait;
+            const uint64_t first=event-uint64_t(pre*1e9/rate.value());
+            auto raw=capture(std::fmod(first*1e-9,standard.lines*standard.line),m.samples,standard,uint32_t(rate.value()+.5));
+            std::vector<uint16_t> storage[4]; const uint16_t *banks[4];
+            for(unsigned b=0;b<4;++b){storage[b].resize((m.ring+7)/8);banks[b]=storage[b].data();}
+            for(unsigned i=0;i<m.samples;++i)reinterpret_cast<uint8_t*>(storage[i&3].data())[i>>2]=uint8_t(raw[i]);
+            m.timestampUs=first/1000;
+            cvbsCaptureSync.anchor(m,stamp(event),pre,predicted);
+            TEST_ASSERT_TRUE(cvbs::decode(FrameView(m,banks,storage[0].size()),image.data(),image.size()));
+            if(iteration>=3) {
+                TEST_ASSERT_TRUE(shortCount>0);
+                if(standard.lines==625)TEST_ASSERT_TRUE(cvbsCaptureSync.tracked(m));
+                TEST_ASSERT_FALSE(cvbs::signalInfo().partial);
+                TEST_ASSERT_EQUAL(wanted,cvbs::signalInfo().field);
+            }
+            now=event+uint64_t(m.samples*1e9/rate.value())+47000000;
+        }
+    }
+}
+#endif
+void test_full_picture_uses_only_selected_field() {
+    cvbs::fullPicture(true);
+    for(auto standard:{Pal,Ntsc}) for(unsigned field:{1u,2u})
+    for(unsigned rate:{12500000u,12727273u,12857143u})
+    for(double prefix:{.00004,.00006,.00008,.00010,.00012,.00014})
+    for(auto mode:{cvbs::ColourMode::Off,cvbs::ColourMode::MonoHigh}) {
+        const double period=standard.line*standard.lines/2;
+        const double broad=(standard.lines==525 ? 3*standard.line : 0)+2*period+(field-1)*period;
+        const double first=broad-prefix;
+        const double duration=period+(standard.lines==525 ? .002 : rate==12857143 ? 0 : .0002);
+        const unsigned count=unsigned(std::ceil(rate*duration));
+        auto data=capture(first,count,standard,rate);
+        for(unsigned i=0;i<count;++i) {
+            const double time=first+double(i)/rate,x=std::fmod(time,standard.line);
+            double after=(time-broad)/standard.line;
+            if(after<0)after+=standard.lines/2.0;
+            if(x>=10e-6 && x<63e-6 && after>=19 && after<(standard.lines==525 ? 260 : 310))data[i]=uint8_t(time<broad ? 65 : 25);
+        }
+        cvbs::colourMode(mode);cvbs::reset();
+        const bool decoded=cvbs::decode(view(data,true,rate),image.data(),image.size());
+        char message[128];std::snprintf(message,sizeof message,"raster %u field %u rate %u prefix %g mode %u",standard.lines,field,rate,prefix,unsigned(mode));
+        TEST_ASSERT_TRUE_MESSAGE(decoded,message);
+        for(unsigned y=0;y<cvbs::Height;++y) {
+            const unsigned value=image[y*cvbs::Width+120];
+            TEST_ASSERT_GREATER_THAN_MESSAGE(50,value,message);
+            TEST_ASSERT_LESS_THAN_MESSAGE(190,value,message);
+        }
+    }
+}
+void test_truncated_broad_train_does_not_guess_field() {
+    constexpr unsigned rate=12500000;
+    for(double offset:{.00001,.00005,.0001}) {
+        auto data=capture(.04+offset,240000,Pal,rate);
+        cvbs::colourMode(cvbs::ColourMode::MonoHigh);cvbs::reset();
+        // A cut inside broad V has no proven start. It must not obtain a
+        // selected field just from post-V horizontal phase.
+        if(cvbs::decode(view(data,true,rate),image.data(),image.size()))
+            TEST_ASSERT_EQUAL(0,cvbs::signalInfo().field);
+    }
+}
+void test_mono_kernel_dc_rounding_and_bounds() {
+    std::mt19937 random(703);
+    uint8_t levels[256];for(unsigned i=0;i<256;++i)levels[i]=uint8_t(i*71);
+    for(unsigned span:{256u,625u,642u,1018u,2038u})
+    for(unsigned width:{1u,127u,256u})for(int fraction:{-256,-128,0,127,256}) {
+        std::vector<int16_t> samples(span+10);
+        for(auto &s:samples)s=int(random()%256)-128;
+        std::vector<uint8_t> out(width+2,0xa5);
+        openosc::plot::cvbs_mono::resample(samples.data(),out.data()+1,levels,span,width,fraction);
+        for(unsigned x=0;x<width;++x) {
+            const unsigned pos=1280+fraction+x*span*256/width,i=pos>>8,f=pos&255;
+            const int a=samples[i-1]*85+samples[i]*86+samples[i+1]*85;
+            const int b=samples[i]*85+samples[i+1]*86+samples[i+2]*85;
+            const int value=(a*(256-int(f))+b*int(f)+32768)>>16;
+            TEST_ASSERT_EQUAL(levels[value+128],out[x+1]);
+        }
+        TEST_ASSERT_EQUAL_HEX8(0xa5,out.front());TEST_ASSERT_EQUAL_HEX8(0xa5,out.back());
+    }
+}
 int main(int,char **) {
     UNITY_BEGIN();
+#if OPENOSC_CVBS_CAPTURE_SYNC && OPENOSC_CVBS_OVERLAP
+ RUN_TEST(test_full_picture_short_slots_remain_phase_verified);
+#endif
+ RUN_TEST(test_full_picture_uses_only_selected_field);
+ RUN_TEST(test_bottom_active_lines_are_visible);
+ RUN_TEST(test_truncated_broad_train_does_not_guess_field);
+ RUN_TEST(test_mono_kernel_dc_rounding_and_bounds);
+    RUN_TEST(test_hq_comb_borrows_only_unused_scratch_and_falls_back_at_long_lines);
+    RUN_TEST(test_secam_line_ident_and_primary_colours);
+    RUN_TEST(test_legacy_timing_and_monochrome);
+    RUN_TEST(test_secam_phase_table_error_and_symmetry);
+#if OPENOSC_CVBS_CAPTURE_SYNC && OPENOSC_CVBS_FIELD_LOCK
+    RUN_TEST(test_legacy_preferred_field_with_acquisition_enabled);
+    RUN_TEST(test_legacy_serial_field_schedule);
+#endif
+    RUN_TEST(test_secam_pal_transition_rebuilds_borrowed_columns);
+    RUN_TEST(test_video_sync_scratch_does_not_grow_fft_or_keep_stale_mean);
+#if OPENOSC_CVBS_OVERLAP
+    RUN_TEST(test_decode_checkpoints_preserve_pixels_and_hold);
+#endif
+#if OPENOSC_CVBS_FIELD_LOCK
+    RUN_TEST(test_field_preference_retains_picture_and_bounds_retries);
+    RUN_TEST(test_field_preference_leaves_fast_unchanged);
+#endif
+    RUN_TEST(test_four_picture_modes_switch_and_hold);
+    RUN_TEST(test_colour_flat_grey_and_coincident_notches);
+    RUN_TEST(test_ntsc_dark_mono_uses_sync_not_picture_white);
+    RUN_TEST(test_colour_tail_needs_active_pixels_not_whole_line);
+    RUN_TEST(test_pal_vbi_is_outside_preview_crop);
+    RUN_TEST(test_ntsc_caption_and_xds_are_outside_preview_crop);
+    RUN_TEST(test_colour_variants_share_kernels_and_manual_selection);
     RUN_TEST(test_forced_colour_system_keeps_validation_and_resets_lock);
     RUN_TEST(test_selected_input_colour_and_wrapped_byte_banks);
     RUN_TEST(test_isolated_row_recovery_bounds_and_phase);
     RUN_TEST(test_pal_picture_and_measured_rates);
     RUN_TEST(test_loss_and_recovery);
     RUN_TEST(test_input_guards);
+    RUN_TEST(test_single_sample_sync_spikes_do_not_make_hq_black_rows);
+    RUN_TEST(test_sync_confirmation_is_bounded_and_does_not_fill_real_holes);
     RUN_TEST(test_capture_phase_and_banked_wrap);
     RUN_TEST(test_both_standards_partial_sync_parity_and_rates);
     RUN_TEST(test_525_picture_and_live_standard_change);
@@ -916,11 +1839,19 @@ int main(int,char **) {
     RUN_TEST(test_240p_288p_phase_and_scan_evidence);
     RUN_TEST(test_short_record_uses_only_its_own_rows_and_keeps_holes_black);
     RUN_TEST(test_partial_picture_joins_only_adjacent_capture_portions);
+    RUN_TEST(test_hq_partial_join_preserves_measured_field_geometry);
+    RUN_TEST(test_hq_partial_geometry_is_cleared_on_reset_and_lost_sync);
     RUN_TEST(test_missing_vertical_evidence_does_not_invent_progressive);
     RUN_TEST(test_progressive_colour_and_live_source_changes);
     RUN_TEST(test_colour_phase_frequency_gain_noise_and_hum);
+    RUN_TEST(test_colour_level_drift_is_slow_and_hold_does_not_advance_it);
+    RUN_TEST(test_colour_pedestal_wobble_does_not_pump_picture_or_held_record);
     RUN_TEST(test_ntsc_zero_setup_is_decoded_with_documented_fixed_pedestal);
     RUN_TEST(test_burst_loss_and_rate_change_do_not_keep_stale_colour);
+    RUN_TEST(test_pal_identification_with_coherent_burst_and_spur);
     RUN_TEST(test_burst_identification_retry_is_bounded_and_preserves_fast_path);
+#if OPENOSC_CVBS_CAPTURE_SYNC && OPENOSC_CVBS_FIELD_LOCK
+    RUN_TEST(test_acquisition_closed_loop);
+#endif
     return UNITY_END();
 }

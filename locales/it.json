@@ -1855,9 +1855,14 @@
         "cvbs_enable": "Abilita",
         "cvbs_apply": "Applica",
         "cvbs_system": {"full": "Sistema colore", "short": "Sistema"},
+        "cvbs_full_screen": {"full": "Schermo intero", "short": "Intero"},
         "cvbs_source": "Sorgente",
         "cvbs_setup": "Impostazioni CVBS",
-        "cvbs_setup_notice": "Imposta: solo ingresso scelto\n1X, 500mV/div, 500us/div\n512K, Registrazione più lunga",
+        "cvbs_setup_notice": {
+            "full": "Imposta: solo ingresso scelto\n1X, 500mV/div, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC invertito",
         "cvbs_record_unavailable": "Memoria 512K non disponibile",
         "cvbs_waiting": "CVBS: attesa semiquadro",
         "controls_eye": "Occhio",

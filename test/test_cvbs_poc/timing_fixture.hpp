@@ -11,7 +11,7 @@ namespace video_fixture {
 enum class Picture { Bar, White, Black, Stripe };
 inline std::vector<uint16_t> make(uint32_t rate, uint32_t count, double lineSeconds,
                                 unsigned frameLines, double start, Picture picture,
-                                bool jitter=false) {
+                                bool jitter=false, double horizontalPhase=0) {
     std::vector<uint16_t> data(count);
     for (uint32_t i=0;i<count;++i) {
         const double t=start+double(i)/rate;
@@ -22,6 +22,7 @@ inline std::vector<uint16_t> make(uint32_t rate, uint32_t count, double lineSeco
         }
         const int line=int(std::floor(frame/lineSeconds));
         double x=frame-line*lineSeconds;
+        if(horizontalPhase) x=std::fmod(x+(1-horizontalPhase)*lineSeconds,lineSeconds);
         if (jitter && line>=3) x-=.1e-6*std::sin(line*1.7);
         const bool vertical=frame>=0 && frame<3*lineSeconds;
         int code=-30;

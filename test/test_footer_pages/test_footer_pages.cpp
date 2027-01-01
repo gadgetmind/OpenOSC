@@ -85,6 +85,10 @@ void test_cvbs_pages_and_return_to_cursor_readouts() {
     pages.next();
     TEST_ASSERT_EQUAL_UINT(1, pages.cvbsPage());
     TEST_ASSERT_EQUAL_UINT8(FooterPages::Empty, pages.cell(0).slot);
+    pages.next();
+    TEST_ASSERT_EQUAL_UINT(unsigned(Kind::Scales),unsigned(pages.kind()));
+    pages.next();
+    TEST_ASSERT_EQUAL_UINT(0,pages.page());
     pages.plan(readouts(true), Both, false, true, false, Time);
     kinds(pages, {Kind::Cursors, Kind::Readouts, Kind::Readouts, Kind::Scales});
     TEST_ASSERT_EQUAL_UINT(0, pages.page());

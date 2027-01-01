@@ -2092,9 +2092,14 @@
         "cvbs_enable": "Увімкнути",
         "cvbs_apply": "Застосувати",
         "cvbs_system": {"full": "Система кольору", "short": "Система"},
+        "cvbs_full_screen": {"full": "Повний екран", "short": "На весь"},
         "cvbs_source": "Джерело",
         "cvbs_setup": "Налаштування CVBS",
-        "cvbs_setup_notice": "Лише вибраний вхід\n1X, 500мВ/под, 500мкс/под\n512K, Довший запис",
+        "cvbs_setup_notice": {
+            "full": "Лише вибраний вхід\n1X, 500мВ/под, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500мкс/под",
+        "cvbs_timebase_360": "500us/div, ADC інверт.",
         "cvbs_record_unavailable": "Пам’ять запису 512K недоступна",
         "cvbs_waiting": "CVBS: очікування поля",
         "controls_eye": "Око",

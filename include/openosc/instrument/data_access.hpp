@@ -347,6 +347,9 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     // LVGL: for the render idle hook while DMA2D draws (a frame's draw tasks hold their own
     // coordinates, so nothing they read changes).
     void serviceBackground(uint32_t nowMs);
+    // Experimental CVBS sync-to-pixel boundary: arm only a disjoint capture,
+    // without servicing UI, storage, readers or the record currently decoded.
+    void prefetchCvbs();
     void beginShutdown();
     bool resume();
     // A core clock change (RunModeSwitch): every PLL1-timed user stops (capture TIM1/TIM3/TIM14 and
@@ -412,6 +415,7 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     bool stopCapture(bool stopClock = false); // Also gives back the memory of an unpublished record.
     void releaseCaptureRegion();
     bool internalCapture() const;
+    bool cvbsAcquisition() const;
     bool zeroTrial() const; // A zero calibration's trial phase: its captures alone are untriggered.
     bool reserveCapture(bool rolling, scope::CaptureBuffer &buffer);
     // Issues #89, #725: a change into a Normal or Single capture keeps the record on show for the
@@ -427,6 +431,7 @@ class DataAccess : private calibration::ZeroInstrument, private generator::BusCl
     bool samplePlan(scope::SamplePlan &plan) const;
     bool samplePlan(scope::SamplePlan &plan, const scope::CaptureBuffer &buffer, bool rolling) const;
     bool planCapture(scope::SamplePlan &plan, scope::CaptureBuffer &buffer, bool &rolling) const;
+    bool cvbsOverlapPlan(scope::SamplePlan &plan,uint16_t *why=nullptr) const;
     // A timed video search uses the whole arena, while the requested budget still controls the record.
     static uint32_t recordBufferBudget(const ScopeRequest &request) {
         return request.trigger.videoSearchMs() ? scope::RecordBudget::Maximum : request.recordPoints;

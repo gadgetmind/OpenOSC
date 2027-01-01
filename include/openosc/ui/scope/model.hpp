@@ -142,7 +142,10 @@ public:
     bool effectiveMean(unsigned trace) const { return trace < 3 && storage_.traces[trace].mean; }
     Statistics &statistics() { return statistics_; }
     const Statistics &statistics() const { return statistics_; }
-    bool needsFrame() const { return dirty_ || (options_.mode==Mode::Cvbs && !cvbs_poc::valid()); }
+    // A failed held record is still processed: retry only after an invalidation
+    // or new input. Live capture keeps its existing recovery behaviour.
+    bool needsFrame() const { return dirty_ || (options_.mode==Mode::Cvbs &&
+        ((!held_ && !cvbs_poc::valid()) || cvbsRevision_!=cvbs_poc::revision())); }
     bool hasFrame() const { return valid_; }
     bool hasReference() const { return reference_; }
     int referenceOffset() const { return referenceOffset_; }
@@ -254,6 +257,7 @@ private:
     unsigned frontChannel_ = 0; // As the controller's first selection.
     bool valid_ = false, dirty_ = true, reference_ = false, held_ = false;
     uint32_t heldAt_ = 0;
+    uint32_t cvbsRevision_ = 0; // Decoder invalidation consumed by the last attempt.
     AdaptiveChoice adaptive_[2]; // Reduction::Adaptive, per input channel (GitHub #215).
     scope::TriggerEdge densityEdge_; // The last live triggered record's: a new definition clears the density.
     struct EyeRoll { uint64_t start = 0, end = 0; } eyeRoll_; // The Roll points the eye folded last (projectEye).

@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/gd32h737/hot_code.h"
 #include "openosc/instrument/data_access.hpp"
 #include "openosc/calibration/channel_scale.hpp"
@@ -7,6 +8,7 @@
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/usb_trace.hpp"
 #include "openosc/platform/interrupts.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
 #if defined(__arm__)
 #include "openosc/companion/link.hpp"
 #endif
@@ -16,6 +18,7 @@
 // The scope acquisition lifecycle: requests and their plan, the record memory each capture takes,
 // publication of finished records, HOLD, and retry after a capture fault.
 namespace openosc {
+namespace flow=plot::cvbs_flow;
 namespace {
 bool sameCh1Range(const ScopeRequest &a, const ScopeRequest &b) {
     return a.frontend.range[0] == b.frontend.range[0] &&
@@ -136,6 +139,15 @@ bool DataAccess::internalCapture() const {
     // AutoSetup trials and zero calibration measure in the trial area, never over a record.
     return trials_ || zeroTrial();
 }
+bool DataAccess::cvbsAcquisition() const {
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    return scope::cvbsCaptureSync.enabled() && !internalCapture() && !interleaveMeasure_.active() &&
+        !scopeRecording() && !request_.rolling() &&
+        request_.frontend.enabled[unsigned(scope::cvbsCaptureSync.channel())];
+#else
+    return false;
+#endif
+}
 // A zero calibration's own trial (Applying, Collecting): a finite record that fills the trial area,
 // without a trigger. Its restoration (Restoring, Resuming) captures the original request into the
 // record memory like any RUN, gated by its trigger: CaptureDma takes a capture without one only as a
@@ -157,6 +169,11 @@ uint32_t DataAccess::captureRateLimit(bool interleaved) const {
 // The limit is in DMA transfers. The paired layout needs full-rate memory, carries two CH1 points
 // per transfer and expresses its plan and headroom in points, in groups of eight.
 bool DataAccess::samplePlan(scope::SamplePlan &plan, const scope::CaptureBuffer &buffer, bool rolling) const {
+#if OPENOSC_CVBS_OVERLAP
+    if (!rolling && cvbsAcquisition() && request_.recordPoints==scope::RecordBudget::Maximum &&
+        buffer.format==scope::SampleFormat::Bytes && buffer.ringPoints()==scope::CvbsCaptureSync::SlotPoints)
+        return cvbsOverlapPlan(plan); // Keep the full-budget rate; only shorten the record.
+#endif
     const uint32_t perTransfer=buffer.pointsPerTransfer();
     const bool full=scope::AcquisitionArena::fullRate(buffer);
     if (perTransfer>1 && !full) return false;
@@ -169,7 +186,7 @@ bool DataAccess::samplePlan(scope::SamplePlan &plan, const scope::CaptureBuffer 
                                         rolling ? scope::SamplePlan::FullSpeedHeadroom
                                                 : scope::SamplePlan::headroom(buffer,maximumRate*perTransfer),
                                         perTransfer, rolling || internalCapture() ? 0 : request_.windowPoints(),
-                                        rolling || internalCapture() ? 0 : request_.trigger.videoSearchMs(),
+                                        rolling || internalCapture() || cvbsAcquisition() ? 0 : request_.trigger.videoSearchMs(),
                                         scope::RecordBudget::perChannel(scope::RecordBudget::Default, request_.channels()));
 }
 // What keeps a request from interleaving on this build and clock (InterleaveRule): the ZT706S's
@@ -408,6 +425,50 @@ bool DataAccess::samplePlan(scope::SamplePlan &plan) const {
     bool rolling=false;
     return planCapture(plan,buffer,rolling);
 }
+bool DataAccess::cvbsOverlapPlan(scope::SamplePlan &plan,uint16_t *why) const {
+#if OPENOSC_CVBS_OVERLAP && !defined(OPENOSC_GD32H737)
+    const auto reject=[&](flow::Reason reason) { if(why)*why=unsigned(reason); return false; };
+    static_assert(scope::CvbsCaptureSync::SlotReserve>=scope::AcquisitionArena::FullSpeedHeadroom);
+    if(!cvbsAcquisition()) return reject(flow::Reason::NoOverlapMode);
+    if(request_.recordPoints!=scope::RecordBudget::Maximum) return reject(flow::Reason::Depth);
+    if(interleaving(request_)) return reject(flow::Reason::Interleave);
+    if(request_.channels()!=1) return reject(flow::Reason::Channels);
+    if(clockSuspended_) return reject(flow::Reason::ClockSuspended);
+    scope::CaptureBuffer full;
+    if (!scope::AcquisitionArena::record(scope::RecordBudget::Maximum,request_.frontend.enabled[0],
+            request_.frontend.enabled[1],0,full) || !samplePlan(plan,full,false)) return reject(flow::Reason::ArenaPlan);
+    scope::CaptureTiming timing;
+    scope::FrameMetadata m;
+    if (!scope::CaptureTiming::points(TimerClock::apb1(),plan.rate,1,timing,m.samplesPerSecond)) return reject(flow::Reason::RatePlan);
+    m.samples=plan.count; m.ring=full.ringPoints(); m.layout=full.layout(); m.timebaseNs=request_.timebaseNs;
+    for (unsigned c=0;c<2;++c) m.channels[c]=scopeChannelFor(request_,c);
+    const auto count=scope::cvbsCaptureSync.overlapPoints(m,{DWT->CYCCNT,Board::milliseconds(),SystemCoreClock},why);
+    if (!count) return false;
+    plan.count=count; plan.rate=m.samplesPerSecond;
+    return true;
+#else
+    (void)plan; if(why)*why=unsigned(flow::Reason::NoOverlapMode); return false;
+#endif
+}
+void DataAccess::prefetchCvbs() {
+#if OPENOSC_CVBS_OVERLAP
+    // Decode checkpoints may retry a refused start, but must not re-plan or
+    // disturb an in-flight/ready capture. Publication remains with normal poll.
+    if(capture_.state()!=scope::FrameMailbox::State::Idle) return;
+    scope::SamplePlan plan;
+    if(scopeHeld_) { flow::block(flow::Reason::Held,sequence_); return; }
+    if(zeroBusy()) { flow::block(flow::Reason::Zero,sequence_); return; }
+#if OPENOSC_CVBS_FLOW_TRACE
+    flow::event(flow::Event::Prefetch,sequence_,arena_.busy(),store_.readers());
+    uint16_t why=0;
+    if(!cvbsOverlapPlan(plan,&why)) { flow::block(flow::Reason(why),sequence_,arena_.busy(),store_.readers()); return; }
+    flow::event(flow::Event::Plan,sequence_,plan.count,scope::CvbsCaptureSync::SlotPoints);
+#else
+    if(!cvbsOverlapPlan(plan)) return;
+#endif
+    serviceScopeCapture(Board::milliseconds());
+#endif
+}
 // The acquisition the request sets up, as ACQ:MDEP?/ACQ:SRAT? and the Next card report it: points
 // per channel of the plan (after the full-speed headroom or the Roll window), the timer's real
 // rate and the layout these channels are captured in. A frame's own metadata says what it holds.
@@ -483,7 +544,9 @@ bool DataAccess::pauseForScreenshot(bool pause) {
 }
 #endif
 bool DataAccess::stopCapture(bool stopClock) {
-    if (!capture_.stop(stopClock)) return false;
+    const bool stopped=capture_.stop(stopClock);
+    if(cvbsAcquisition()) flow::event(flow::Event::Stopped,sequence_,unsigned(stopped),captureRegion_,unsigned(stopClock));
+    if (!stopped) return false;
     releaseCaptureRegion();
     return true;
 }
@@ -499,6 +562,7 @@ bool DataAccess::companionWindow(bool stopping, bool starved) {
     // A pre-trigger fill, a triggered record and a force in flight complete first.
     const bool waits = triggerWaiting_ || request_.trigger.mode == scope::TriggerMode::Auto || capture_.holdingOff();
     if (!starved || !waits || forcePending_ || forcedSequence_ || !capture_.pauseTriggerWait()) return false;
+    if(cvbsAcquisition()) flow::block(flow::Reason::CompanionAbort,sequence_,arena_.busy(),captureRegion_);
     releaseCaptureRegion();
     return true;
 }
@@ -506,12 +570,13 @@ bool DataAccess::companionWindow(bool stopping, bool starved) {
 // back to the arena. A region is held only while the capture mailbox is Capturing or Ready.
 void DataAccess::releaseCaptureRegion() {
     if (captureRegion_ && capture_.state() == scope::FrameMailbox::State::Idle) {
+        flow::event(flow::Event::BufferFree,sequence_,captureRegion_,arena_.busy(),0);
         arena_.release(captureRegion_);
         captureRegion_ = 0;
     }
 }
 bool DataAccess::holdoffKeepsShown() {
-    return !forcePending_ && store_.hasFrame() &&
+    return !cvbsAcquisition() && !forcePending_ && store_.hasFrame() &&
            capture_.holdoffMs(request_.trigger.holdoffUs) > recordMs() + request_.trigger.videoSearchMs() + HoldoffLeadMs;
 }
 double DataAccess::recordMs() const {
@@ -526,10 +591,15 @@ bool DataAccess::reserveCapture(bool rolling, scope::CaptureBuffer &buffer) {
     const auto giveUpShown=[&](uint8_t blocking) {
         // The frame on show yields its memory once it has been seen, nobody reads it and no USB host
         // is still owed it (seen by the view is not read by the host).
-        if (!(store_.region() & blocking) || store_.readers() || !store_.consumed() || hostOwed(Board::milliseconds()) ||
-            !store_.drop()) {
+        const auto blocked=[&](flow::Reason reason) {
+            flow::block(reason,sequence_,arena_.busy(),store_.region()|(store_.readers()<<8));
             captureWaiting_=true; return false;
-        }
+        };
+        if(!(store_.region() & blocking)) return blocked(flow::Reason::SlotUnavailable);
+        if(store_.readers()) return blocked(flow::Reason::SlotReaders);
+        if(!store_.consumed()) return blocked(flow::Reason::SlotUnconsumed);
+        if(hostOwed(Board::milliseconds())) return blocked(flow::Reason::SlotHost);
+        if(!store_.drop()) return blocked(flow::Reason::SlotDrop);
         return true;
     };
     if (internalCapture()) {
@@ -542,13 +612,20 @@ bool DataAccess::reserveCapture(bool rolling, scope::CaptureBuffer &buffer) {
     } else {
         unsigned slot=0;
         const auto geometry=recordGeometry(); // The same layout the plan was made for.
-        const uint32_t budget=recordBufferBudget();
+        uint32_t budget=recordBufferBudget();
+#if OPENOSC_CVBS_OVERLAP
+        scope::SamplePlan overlap;
+        if (cvbsOverlapPlan(overlap)) budget=scope::CvbsCaptureSync::SlotPoints;
+#endif
         if (!arena_.freeSlot(budget,slot,geometry) &&
             (holdoffKeepsShown() || !giveUpShown(Arena::Slots | Arena::Roll) || !arena_.freeSlot(budget,slot,geometry))) {
             captureWaiting_=true; return false;
         }
         if (!Arena::record(budget,ch1,ch2,slot,buffer,geometry,interleaving(request_))) return false;
-        if (!arena_.claim(buffer.region)) { captureWaiting_=true; return false; }
+        if (!arena_.claim(buffer.region)) {
+            flow::block(flow::Reason::ArenaClaim,sequence_,arena_.busy(),buffer.region);
+            captureWaiting_=true; return false;
+        }
     }
     captureRegion_=buffer.region;
     return true;
@@ -588,11 +665,14 @@ bool DataAccess::startCapture() {
     if (screenshotPaused_) { captureWaiting_ = true; return false; }
 #endif
     if (StorageAdmission::active()) {
+        flow::block(flow::Reason::Storage,sequence_,unsigned(StorageAdmission::stuck()));
         if (StorageAdmission::stuck()) status_ = DataStatus::HardwareError;
         captureWaiting_ = true; return false;
     }
     releaseCaptureRegion(); // A faulted capture's memory first; a running capture is left alone.
-    if (capture_.state() != scope::FrameMailbox::State::Idle || captureRegion_) return false;
+    if (capture_.state() != scope::FrameMailbox::State::Idle || captureRegion_) {
+        flow::block(flow::Reason::Busy,sequence_,unsigned(capture_.state()),captureRegion_); return false;
+    }
     // The forced capture ended without a record (fault, timeout, stop for a clock change): force the next.
     if (forcedSequence_) { forcePending_ = true; forcedSequence_ = 0; }
     const bool rolling=request_.rolling() && !internalCapture();
@@ -601,6 +681,7 @@ bool DataAccess::startCapture() {
     // A start that fails is retried after CaptureRetryMs, never on the next poll: a refusal that
     // persists must not turn into a loop of starts (each one reconfigures the capture hardware).
     const auto refused = [&](DataStatus status) {
+        flow::block(flow::Reason::StartRefused,sequence_,unsigned(status));
         status_ = status; captureFailed_ = true; captureRetryAt_ = Board::milliseconds() + CaptureRetryMs;
         return false;
     };
@@ -610,6 +691,7 @@ bool DataAccess::startCapture() {
     if (usbQuiet_ && !holdPending_) {
         scope::SamplePlan planned; scope::CaptureBuffer laid; bool roll = false;
         if (planCapture(planned, laid, roll) && fastTransfers(planned.rate.value(), laid.pointsPerTransfer())) {
+            flow::block(flow::Reason::Usb,sequence_);
             captureWaiting_ = true; return false;
         }
     }
@@ -666,7 +748,26 @@ bool DataAccess::startCapture() {
         companion::Uart::yieldBus();
 #endif
     usbtrace::mark(usbtrace::Tag::CaptureBegin);
-    const bool captureStarted = capture_.start(metadata, frontend, buffer, rolling, trigger.comparatorLevel(), zeroTrial() ? nullptr : &trigger);
+    bool videoSync=false;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    videoSync=cvbsAcquisition();
+    if (videoSync) {
+        // Local acquisition policy, not a settings edit. On exit, the user's
+        // trigger type/mode/holdoff resumes without an undo transaction.
+        trigger.mode=scope::TriggerMode::Auto; trigger.type=scope::TriggerType::Edge;
+        trigger.channel=scope::cvbsCaptureSync.channel(); trigger.holdoffUs=0;
+    }
+#endif
+    plot::cvbs_profile::captureStart(metadata.sequence);
+#if OPENOSC_CVBS_FLOW_TRACE
+    if(videoSync) flow::trace.arm(flow::now(),metadata.sequence,metadata.samples,buffer.ringPoints(),buffer.region);
+#endif
+    const bool captureStarted = capture_.start(metadata, frontend, buffer, rolling, trigger.comparatorLevel(), zeroTrial() ? nullptr : &trigger,videoSync);
+    if(videoSync) {
+        flow::event(flow::Event::Started,metadata.sequence,unsigned(captureStarted),unsigned(capture_.status()));
+        if(captureStarted) flow::event(flow::Event::Rate,metadata.sequence,capture_.metadata().samplesPerSecond.numerator,capture_.metadata().samplesPerSecond.denominator);
+        else flow::block(flow::Reason::StartFailed,metadata.sequence,unsigned(capture_.status()));
+    }
     usbtrace::mark(usbtrace::Tag::CaptureEnd);
     if (!captureStarted) { // Nothing was written: CaptureDma refuses before its first DMA transfer.
         arena_.release(captureRegion_); captureRegion_ = 0;
@@ -681,7 +782,9 @@ bool DataAccess::startCapture() {
 #endif
     staged_ = false; // This capture runs the current request.
     if (!zeroBusy()) counters_.start();
-    configuration_.samples=configuration_.ring=plan.count;
+    // CVBS can shorten a phase-locked window at the actual hardware rate.
+    // Report that record's size, not the larger acquisition budget.
+    configuration_.samples=configuration_.ring=rolling ? plan.count : capture_.metadata().samples;
     if (rolling) { configuration_.layout=scope::Layout::Linear; configuration_.interleaveOffset=0; }
     rollingActive_=rolling;
     if (rolling) {
@@ -718,6 +821,9 @@ void DataAccess::countTriggerEvent(bool accepted, const scope::FrameMetadata &fr
     ++triggerEvents_;
 }
 bool DataAccess::triggerAccepts(const scope::FrameMetadata &frame, bool found) const {
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    if (cvbsAcquisition()) return true;
+#endif
     return found || frame.forced || request_.trigger.mode == scope::TriggerMode::Auto;
 }
 bool DataAccess::runScope() {
@@ -783,7 +889,7 @@ OPENOSC_GD32_HOT_CODE("service") void DataAccess::serviceScopeFrames(uint32_t no
             store_.consume(inspected_.view().metadata().sequence);
             if (!interleaveMeasure_.active()) finishInterleaveOffset();
         }
-        if (accepted && request_.trigger.mode == scope::TriggerMode::Single) {
+        if (accepted && !cvbsAcquisition() && request_.trigger.mode == scope::TriggerMode::Single) {
             inspected_.annotateTrigger(found, index, triggerForFrame(inspected_.view().metadata()).tag());
             heldTrigger_.remember(inspected_.view().metadata().sequence, found, index, inspected_.view().metadata().triggerEdge);
             scopeHeld_ = true; singleDone_ = true; triggerWaiting_ = false; forcePending_ = false;
@@ -806,15 +912,21 @@ OPENOSC_GD32_HOT_CODE("service") void DataAccess::serviceScopeFrames(uint32_t no
     if (capture_.state() == scope::FrameMailbox::State::Ready && (!scopeHeld_ || holdPending_) && store_.writable()) {
         scope::FrameLease frame;
         if (capture_.acquire(frame) && store_.adopt(frame.view(), captureRegion_)) {
+            plot::cvbs_profile::captureEnd(frame.view().metadata().sequence);
+#if OPENOSC_CVBS_FLOW_TRACE
+            const auto &fm=frame.view().metadata();
+            flow::trace.published(flow::now(),fm.sequence,fm.samples,fm.ring);
+#endif
             captureRegion_ = 0;
             if (frame.view().metadata().sequence == forcedSequence_) forcedSequence_ = 0; // Its record is in.
             scope::TriggerSettings searched; // Its publication already searched it: not a second pass.
             if (capture_.edgeless(frame.view().metadata(), searched)) triggerCache_.remember(frame.view(), searched, false, 0);
-        }
+        } else flow::block(flow::Reason::PublishFailed,sequence_,store_.readers(),captureRegion_);
         frame.release();
         releaseCaptureRegion();
         if (holdPending_) store_.acquireLatest(heldFrame_);
-    }
+    } else if(capture_.state()==scope::FrameMailbox::State::Ready && !store_.writable())
+        flow::block(flow::Reason::StoreBusy,sequence_,store_.readers(),arena_.busy());
     followTriggerWait(now);
 }
 // WAIT again after an accepted record: Normal (or a Single not yet complete) whose running capture
@@ -826,6 +938,7 @@ OPENOSC_GD32_HOT_CODE("service") void DataAccess::serviceScopeFrames(uint32_t no
 // An accepted record ends WAIT (serviceScopeFrames); configure, RUN and HOLD set it as before.
 // Times are modular milliseconds; a capture is followed by its sequence.
 void DataAccess::followTriggerWait(uint32_t now) {
+    if (cvbsAcquisition()) { triggerWaiting_=false; armedSeen_=false; return; }
     const bool armed = request_.trigger.mode != scope::TriggerMode::Auto && active_ && !stopping_ && !scopeHeld_ &&
                        scopeEnabled() && !internalCapture() && capture_.awaitingTrigger();
     const uint32_t misses = capture_.misses();
@@ -844,9 +957,20 @@ void DataAccess::followTriggerWait(uint32_t now) {
 void DataAccess::serviceScopeCapture(uint32_t now) {
     inspected_.release();
     releaseCaptureRegion();
-    if (!active_ || stopping_ || !scopeEnabled() || (scopeHeld_ && !holdPending_)) return;
+    const auto blocked=[&](flow::Reason why) {
+        if(cvbsAcquisition()) flow::block(why,sequence_,arena_.busy(),unsigned(capture_.state())|(store_.readers()<<8));
+    };
+    if (!active_ || stopping_ || !scopeEnabled()) { blocked(flow::Reason::Inactive); return; }
+    if(scopeHeld_ && !holdPending_) { blocked(flow::Reason::Held); return; }
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    // Switching views must release an old Normal/Single edge wait as well as
+    // end CVBS timer control on exit. stopCapture retains every reader's lease.
+    if (capture_.state()==scope::FrameMailbox::State::Capturing &&
+        capture_.cvbsControlled()!=cvbsAcquisition() && !stopCapture(false)) { blocked(flow::Reason::ModeChange); return; }
+#endif
     // Taken again every pass while it stands (a stop not yet proven keeps re-arming the back-off).
     if (capture_.status() == DataStatus::HardwareError || capture_.status() == DataStatus::Timeout || capture_.status()==DataStatus::Overflow) {
+        blocked(flow::Reason::CaptureFault);
         captureRestartOwed_ = true;
         status_ = capture_.status();
         if (!captureFailed_) captureRetryAt_ = now + CaptureRetryMs;
@@ -859,8 +983,11 @@ void DataAccess::serviceScopeCapture(uint32_t now) {
     // whose start was deferred must start, or it never reaches the hardware.
     const bool mayCapture=(zeroPhase!=calibration::ZeroOperation::Phase::Applying || zeroOperation_.trialConfigured()) &&
                           zeroPhase!=calibration::ZeroOperation::Phase::Restoring;
-    if (!mayCapture || capture_.state() != scope::FrameMailbox::State::Idle || captureFailed_ ||
-        uint32_t(now - configuredAt_) < ConfigQuietMs || capturePaused_) return;
+    if(!mayCapture) { blocked(flow::Reason::Zero); return; }
+    if(capture_.state()!=scope::FrameMailbox::State::Idle) { blocked(flow::Reason::Busy); return; }
+    if(captureFailed_) { blocked(flow::Reason::Retry); return; }
+    if(uint32_t(now-configuredAt_)<ConfigQuietMs) { blocked(flow::Reason::Quiet); return; }
+    if(capturePaused_) { blocked(flow::Reason::Paused); return; }
 #if defined(__arm__)
     auto &link = companion::link();
     // Give wireless SCPI its bounded window between calibration records, including
@@ -871,7 +998,7 @@ void DataAccess::serviceScopeCapture(uint32_t now) {
         bool rolling = false;
         // Even a slow calibration trial takes exclusive use of the bus in startCapture().
         if (zeroTrial() || link.state() == companion::Link::State::Stopping || !planCapture(plan, buffer, rolling) ||
-            fastTransfers(plan.rate.value(), buffer.pointsPerTransfer())) return;
+            fastTransfers(plan.rate.value(), buffer.pointsPerTransfer())) { blocked(flow::Reason::Companion); return; }
     }
 #endif
     startCapture();

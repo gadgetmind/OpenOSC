@@ -1835,9 +1835,14 @@
         "cvbs_enable": "启用",
         "cvbs_apply": "应用",
         "cvbs_system": {"full": "色彩制式", "short": "制式"},
+        "cvbs_full_screen": {"full": "全屏", "short": "全屏"},
         "cvbs_source": "信号源",
         "cvbs_setup": "CVBS 设置",
-        "cvbs_setup_notice": "应用：仅选定输入\n1X, 500mV/div, 500us/div\n512K，较长记录",
+        "cvbs_setup_notice": {
+            "full": "应用：仅选定输入\n1X, 500mV/div, {timebase}\n512K，{memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC 反相",
         "cvbs_record_unavailable": "512K 记录存储不可用",
         "cvbs_waiting": "CVBS：等待场同步",
         "controls_eye": "眼图",

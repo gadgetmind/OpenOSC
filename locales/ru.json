@@ -2046,9 +2046,14 @@
         "cvbs_enable": "Включить",
         "cvbs_apply": "Применить",
         "cvbs_system": {"full": "Система цвета", "short": "Система"},
+        "cvbs_full_screen": {"full": "Полный экран", "short": "Весь экран"},
         "cvbs_source": "Источник",
         "cvbs_setup": "Настройка CVBS",
-        "cvbs_setup_notice": "Только выбранный вход\n1X, 500мВ/дел, 500мкс/дел\n512K, Длинная запись",
+        "cvbs_setup_notice": {
+            "full": "Только выбранный вход\n1X, 500мВ/дел, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500мкс/дел",
+        "cvbs_timebase_360": "500us/div, ADC инверт.",
         "cvbs_record_unavailable": "Память записи 512K недоступна",
         "cvbs_waiting": "CVBS: ожидание поля",
         "controls_eye": "Глаз",

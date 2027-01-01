@@ -58,6 +58,7 @@ void ApplicationView::menuFrame(ui::TextRef title, bool instrument, bool retaine
     restoreMenuOrder();
     menuUptime_ = nullptr;
     host_.overlay(true);
+    refreshCvbsPicture(); // Menus and their keys remain accessible from picture-only CVBS.
     const uint32_t accent = instrument ? shown().elements[unsigned(mode_)][unsigned(ElementId::Parameters)].color : shown().accent;
     menuPalette_ = ui::MenuPalette::of(shown(), accent, menuContrast_);
     lv_obj_set_pos(menu_, 8, MenuTop);

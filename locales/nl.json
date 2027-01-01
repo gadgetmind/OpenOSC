@@ -1894,9 +1894,14 @@
         "cvbs_enable": "Inschakelen",
         "cvbs_apply": "Toepassen",
         "cvbs_system": {"full": "Kleursysteem", "short": "Systeem"},
+        "cvbs_full_screen": {"full": "Volledig scherm", "short": "Volledig"},
         "cvbs_source": "Bron",
         "cvbs_setup": "CVBS-instellingen",
-        "cvbs_setup_notice": "Past toe: alleen gekozen ingang\n1X, 500mV/div, 500us/div\n512K, Langere opname",
+        "cvbs_setup_notice": {
+            "full": "Past toe: alleen gekozen ingang\n1X, 500mV/div, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC omgekeerd",
         "cvbs_record_unavailable": "512K-opnamegeheugen niet beschikbaar",
         "cvbs_waiting": "CVBS: wacht op veld",
         "controls_eye": "Oog",

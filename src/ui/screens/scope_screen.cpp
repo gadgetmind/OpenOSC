@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/ui/screens/scope_screen.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/ui/screens/screen_layout.hpp"
@@ -6,6 +7,7 @@
 #include "openosc/ui/scope/view_zoom.hpp"
 #include "openosc/acquisition/readouts.hpp"
 #include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -166,7 +168,8 @@ void ScopeScreen::cards() {
         plot::Format::quantity(scaleValue.perDivision, scaleValue.unit, value, sizeof value, 3);
         plot::Format::quantity(secondsPerDivision, "s", time, sizeof time, 3);
     }
-    bar.item(0, title, value, *next, true);
+    if (widget.options().mode == plot::Mode::Cvbs) bar.item(0, TextId::CvbsFullScreen, "");
+    else bar.item(0, title, value, *next, true);
     // F2 Position: the channel it moves, with its coupling and probe.
     // A current probe's sensitivity ("100mV/A") does not fit: its unit, the details line keeps the rest.
     const char *compactProbe = selected.probeKind == scope::ProbeKind::Current ? selected.unit()
@@ -176,7 +179,7 @@ void ScopeScreen::cards() {
     else std::snprintf(value, sizeof value, "CH%u %s %s", view.number(channel_), plot::DisplayScale::coupling(selected), compactProbe);
     if (widget.options().mode == plot::Mode::Cvbs) {
         const unsigned system = widget.options().cvbsSystem;
-        bar.item(1, TextId::CvbsSystem, system == 0 ? TextRef(TextId::Auto) : TextRef(system == 1 ? "PAL" : "NTSC"));
+        bar.item(1, TextId::CvbsSystem, system == 0 ? TextRef(TextId::Auto) : TextRef(plot::cvbs_colour::name(plot::cvbs_colour::System(system))));
     } else bar.item(1, TextId::CardPosition, value);
     static constexpr const char *modes[] = {"AUTO", "NORM", "SNGL"}; // Trigger mode annunciators.
     static constexpr TextId types[] = {TextId::CardTrigger, TextId::TriggerPulseWidth, TextId::TriggerRunt, TextId::CardRiseFall,
@@ -184,12 +187,18 @@ void ScopeScreen::cards() {
     std::snprintf(value, sizeof value, "CH%u %s", view.number(unsigned(model.triggerChannel())), modes[unsigned(triggerMode_) % 3]);
     if(widget.options().mode==plot::Mode::Cvbs) {
         const auto mode=plot::cvbs_poc::colourMode();
-        if(mode==plot::cvbs_poc::ColourMode::Off) bar.item(2,TextId::Color,TextId::Off);
-        else {
-            std::snprintf(value,sizeof value,"%s%s",tr(mode==plot::cvbs_poc::ColourMode::Fast ? TextId::VideoFast : TextId::VideoQuality,i18n::Variant::Short),
-                          plot::cvbs_poc::colourActive() ? "" : "*");
-            bar.item(2,TextId::Color,value);
-        }
+        const bool mono=plot::cvbs_poc::isMono(mode);
+        const char *field="";
+#if OPENOSC_CVBS_FIELD_LOCK
+        if (plot::cvbs_poc::isHigh(mode) && !plot::cvbs_poc::signalInfo().progressive) field=plot::cvbs_poc::preferredField()==1 ?
+            (plot::cvbs_poc::fieldFallback() ? "/1?" : "/1") : plot::cvbs_poc::preferredField()==2 ?
+            (plot::cvbs_poc::fieldFallback() ? "/2?" : "/2") : "";
+#endif
+        std::snprintf(value,sizeof value,"%s%s%s",
+                      tr(plot::cvbs_poc::isHigh(mode) ? TextId::VideoQuality : TextId::VideoFast,i18n::Variant::Short),
+                      field,
+                      mono || plot::cvbs_poc::colourActive() ? "" : "*");
+        bar.item(2,mono ? TextId::DensityMono : TextId::Color,value);
     } else bar.item(2, types[unsigned(triggerType_)], value);
     // F4 says what it does, in the order its key takes (ApplicationController::scopeKeys, §3.1 of the
     // GitHub #201 menu map): Auto Setup cancelled, Zoom & Pan left, the next cursor line, the cursors
@@ -216,7 +225,7 @@ void ScopeScreen::cards() {
     // the selected channel's, F3 Trigger the source channel's, F4 Analyze/Cursor neutral.
     using Tint = ParameterBar::Tint;
     const auto channelTint = [&](unsigned c) { return c > 1 ? Tint::Neutral : view.slot(c) ? Tint::Channel2 : Tint::Channel1; };
-    bar.tint(0, mathSelected_ ? Tint::Math : channelTint(channel_));
+    bar.tint(0, widget.options().mode == plot::Mode::Cvbs ? Tint::Neutral : mathSelected_ ? Tint::Math : channelTint(channel_));
     bar.tint(1, widget.options().mode == plot::Mode::Cvbs ? Tint::Neutral : mathSelected_ ? Tint::Math : channelTint(channel_));
     bar.tint(2, channelTint(unsigned(model.triggerChannel())));
     bar.tint(3, Tint::Neutral);

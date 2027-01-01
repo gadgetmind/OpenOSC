@@ -1,5 +1,6 @@
 #include "openosc/acquisition/adc_clock.hpp"
 #include "openosc/acquisition/soft_start.hpp"
+#include "openosc/acquisition/adc_timing_test.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/usb_trace.hpp"
 #include "openosc/settings/run_mode.hpp"
@@ -26,8 +27,14 @@ void settle(uint16_t prescaler, uint16_t period) {
 // set) or both inverted (AdcReadPhase); interleaved, CH1 at the high polarity and CH3 at the low one.
 uint32_t AdcClock::outputs(uint32_t timerHz, uint16_t prescaler, uint16_t period, bool interleaved) {
     if (interleaved) return TIM_CCER_CC1E | TIM_CCER_CC3E | TIM_CCER_CC3P;
-    const uint32_t inverted =
-        AdcReadPhase::select(timerHz, prescaler, period) == AdcReadPhase::Phase::Factory ? TIM_CCER_CC1P | TIM_CCER_CC3P : 0;
+    auto phase=AdcReadPhase::select(timerHz, prescaler, period);
+    if(cvbsAdcClock.inverted()) phase=AdcReadPhase::Phase::Inverted;
+#if OPENOSC_ADC_TIMING_TEST
+    // An explicit test choice overrides the recommendation in either direction.
+    if(adcTimingTest.active().matches(timerHz,prescaler,period) && adcTimingTest.active().tag.eligible)
+        phase=adcTimingTest.inverted(timerHz,prescaler,period) ? AdcReadPhase::Phase::Inverted : AdcReadPhase::Phase::Factory;
+#endif
+    const uint32_t inverted = phase == AdcReadPhase::Phase::Factory ? TIM_CCER_CC1P | TIM_CCER_CC3P : 0;
     return TIM_CCER_CC1E | TIM_CCER_CC3E | inverted;
 }
 void AdcClock::start(uint16_t prescaler, uint16_t period, uint32_t timerHz, bool interleaved) {

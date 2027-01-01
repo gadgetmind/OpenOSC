@@ -1961,9 +1961,14 @@
         "cvbs_enable": "Aktivieren",
         "cvbs_apply": "Anwenden",
         "cvbs_system": {"full": "Farbsystem", "short": "System"},
+        "cvbs_full_screen": {"full": "Vollbild", "short": "Vollbild"},
         "cvbs_source": "Quelle",
         "cvbs_setup": "CVBS-Einrichtung",
-        "cvbs_setup_notice": "Setzt: nur gewählten Eingang\n1X, 500mV/div, 500us/div\n512K, Längere Aufnahme",
+        "cvbs_setup_notice": {
+            "full": "Setzt: nur gewählten Eingang\n1X, 500mV/div, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC invertiert",
         "cvbs_record_unavailable": "512K-Speicher nicht verfügbar",
         "cvbs_waiting": "CVBS: Warte auf Halbbild",
         "controls_eye": "Auge",

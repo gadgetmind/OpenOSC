@@ -318,12 +318,12 @@ namespace openosc::ui {
 // CVBS timing is estimated from detected pulses; group boundaries can be approximate.
 void ScopeFooter::cvbsPage() {
     const bool locked=plot::cvbs_poc::valid();
-    const auto &signal=plot::cvbs_poc::signalInfo();
+    const auto &signal=plot::cvbs_poc::displayInfo();
     const uint32_t color=channelColor(0);
     look(0,&color); look(1,&color);
     if (pages_.cvbsPage() == 1) {
         const char *mode=locked && signal.measured ?
-            (signal.rasterLines==625 ? "625/50" : signal.rasterLines==525 ? "525/60" :
+            (signal.rasterLines==405 ? "405/50" : signal.rasterLines==819 ? "819/50" : signal.rasterLines==625 ? "625/50" : signal.rasterLines==525 ? "525/60" :
              signal.progressive ? (signal.rasterLines<300 ? "240p" : "288p") : tr(TextId::Unknown)) : tr(TextId::Unknown);
         const char *scan=locked && signal.measured ? (signal.interlaced ?
             tr(TextId::VideoInterlaced,i18n::Variant::Short) : signal.progressive ?
@@ -335,10 +335,9 @@ void ScopeFooter::cvbsPage() {
     // Encoding is evidence from the burst, independent of the rendering switch.
     // CVBS means unknown/unsupported encoding; a missing burst is not proof of mono.
     using System=plot::cvbs_colour::System;
-    const char *system=locked && signal.system==System::Pal ? "PAL" :
-                       locked && signal.system==System::Ntsc ? "NTSC" : "CVBS";
+    const char *system=plot::cvbs_colour::name(locked ? signal.system : System::Unknown);
     panels_[0].add(0,system,color);
-    panels_[0].add(40,locked ? (signal.partial ? tr(TextId::CvbsPartial,i18n::Variant::Short) :
+    panels_[0].add(76,locked ? (signal.partial ? tr(TextId::CvbsPartial,i18n::Variant::Short) :
         tr(TextId::Locked)) : tr(TextId::NoData),color,11);
     char line[24]="--", field[24]="--";
     if (locked && signal.measured) {

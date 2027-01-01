@@ -1,6 +1,7 @@
 #pragma once
 #include "openosc/acquisition/frame.hpp"
 #include "openosc/acquisition/video_scratch.hpp"
+#include <new>
 
 namespace openosc::scope {
 enum class SpectrumWindow : uint8_t { Rectangular,Hann,Hamming,Blackman };
@@ -52,8 +53,9 @@ struct SpectrumStorage {
     // join the mean; imaginary: the packed FFT output; amplitude: the shown magnitudes (their power mean).
     union { float real[Capacity]; VideoLineScratch videoLine; };
     // The time-domain pass finishes before the FFT, including in overlay mode.
-    // Only the packed transform output is transient. Keep the window and the
-    // accumulated amplitudes intact for repeated and averaged transforms.
+    // Time-view analysis preserves the window and accumulated amplitudes for
+    // repeated/averaged transforms. Exclusive CVBS also borrows the window;
+    // beginVideo invalidates its cache before that memory is reused.
     struct Distributions {
         FrameView::Cursor::Histogram counts[2];
         uint8_t row[2][256];
@@ -70,7 +72,9 @@ struct SpectrumStorage {
         VideoMixScratch videoMix;
         Distributions distributions;
     };
-    float weights[Capacity],amplitude[Capacity/2+1];
+    union { float weights[Capacity]; VideoAreaScratch videoArea; };
+    union { float amplitude[Capacity/2+1]; VideoSyncScratch videoSync; };
+    static_assert(sizeof(VideoSyncScratch)<=sizeof(amplitude));
     SpectrumResult result;
     unsigned windowCount=0;
     SpectrumWindow cachedWindow=SpectrumWindow::Rectangular;
@@ -78,6 +82,14 @@ struct SpectrumStorage {
     float windowBins[3][2]{}; // The window's transform at bins 0..2 (re, im): an offset's share of them.
     float lobe[2]{}; // Bins 1, 2 without the offset's share (SpectrumPeak::lobe), averaged as amplitude.
     float bandLobe[2]{}; // Mean-removed low bins for power integration, including AC energy spread into bin 0.
+    void beginVideo() {
+        new (&videoLine) VideoLineScratch;
+        new (&videoMix) VideoMixScratch;
+        new (&videoArea) VideoAreaScratch;
+        new (&videoSync) VideoSyncScratch;
+        result.valid=false; result.averaged=0; // Discard the overwritten FFT mean.
+        windowCount=0;
+    }
 };
 class Spectrum {
 public:

@@ -1780,9 +1780,14 @@
         "cvbs_enable": "활성화",
         "cvbs_apply": "적용",
         "cvbs_system": {"full": "색상 방식", "short": "방식"},
+        "cvbs_full_screen": {"full": "전체 화면", "short": "전체 화면"},
         "cvbs_source": "소스",
         "cvbs_setup": "CVBS 설정",
-        "cvbs_setup_notice": "적용: 선택 입력만 사용\n1X, 500mV/div, 500us/div\n512K, 긴 기록",
+        "cvbs_setup_notice": {
+            "full": "적용: 선택 입력만 사용\n1X, 500mV/div, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC 반전",
         "cvbs_record_unavailable": "512K 기록 메모리 사용 불가",
         "cvbs_waiting": "CVBS: 필드 대기 중",
         "controls_eye": "아이",

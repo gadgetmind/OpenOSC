@@ -5092,9 +5092,14 @@
         "cvbs_enable": "فعال‌سازی",
         "cvbs_apply": "اعمال",
         "cvbs_system": {"full": "سامانه رنگ", "short": "سامانه"},
+        "cvbs_full_screen": {"full": "تمام‌صفحه", "short": "تمام‌صفحه"},
         "cvbs_source": "منبع",
         "cvbs_setup": "تنظیم CVBS",
-        "cvbs_setup_notice": "اعمال: فقط ورودی انتخاب‌شده\n1X, 500mV/div, 500us/div\n512K، رکورد طولانی‌تر",
+        "cvbs_setup_notice": {
+            "full": "اعمال: فقط ورودی انتخاب‌شده\n1X, 500mV/div, {timebase}\n512K، {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC معکوس",
         "cvbs_record_unavailable": "حافظه 512K در دسترس نیست",
         "cvbs_waiting": "CVBS: انتظار میدان",
         "controls_eye": "چشم",

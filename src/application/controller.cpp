@@ -20,6 +20,8 @@
 #include "openosc/ui/scope/column_cache.hpp"
 #include "openosc/platform/power.hpp"
 #include "openosc/platform/clocks.hpp"
+#include "openosc/acquisition/cvbs_setup.hpp"
+#include "openosc/acquisition/adc_timing_test.hpp"
 #include "openosc/application/scpi_backend.hpp"
 #include "openosc/application/power_hold.hpp"
 #include "openosc/usb/instrument_usb.hpp"
@@ -146,6 +148,12 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         else themes_.reload();
         Watchdog::progress();
         buildView();
+        // A saved CVBS view resumes without visiting Enable/Apply. Restore its
+        // session-only ADC recommendation once, from the clock actually running.
+        // Do not reapply acquisition settings, or repeat on later view rebuilds
+        // and clock changes. Capture latches this only after DMA quiesce.
+        if (state_.mode == MeasurementMode::Oscilloscope && view_.waveform().options().mode == plot::Mode::Cvbs)
+            scope::recommendCvbsAdcClock(CvbsAcquisition::forRunMode(ClockControl::activeMode()).invertedAdc);
         view_.measurement(state_);
         applyBrightness();
         bootNotice(applied);

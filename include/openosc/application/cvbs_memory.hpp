@@ -6,14 +6,12 @@ namespace openosc {
 // not arm this. A session-only undo: booting into a saved CVBS view has no previous values.
 class CvbsMemory {
 public:
-    static void recommend(ScopeRequest &request) {
-        request.recordPoints = 524288;
-        request.longerRecord = true; // More capture time, not a higher sample rate.
-    }
     void remember(const ScopeRequest &before, const ScopeRequest &applied) {
-        if (pending()) return; // A re-entry while restoration was busy keeps the original undo.
-        points_ = before.recordPoints;
-        longer_ = before.longerRecord;
+        observe(before);
+        // Reapplying another run-mode profile keeps each original undo that we
+        // still own. A manually edited field instead starts a new undo here.
+        if (!restorePoints_) points_ = before.recordPoints;
+        if (!restoreLonger_) longer_ = before.longerRecord;
         appliedPoints_ = applied.recordPoints;
         appliedLonger_ = applied.longerRecord;
         restorePoints_ = points_ != appliedPoints_;

@@ -2,9 +2,11 @@
 #include "openosc/application/menu_rows.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/platform/input.hpp"
+#include "openosc/platform/clocks.hpp"
 #include "openosc/ui/scope/trace_move.hpp"
 #include "openosc/ui/editors/cvbs_setup.hpp"
 #include "openosc/acquisition/frontend.hpp"
+#include "openosc/acquisition/adc_timing_test.hpp"
 
 namespace openosc {
 // Crossing into or out of X-Y restarts the picture and both directions leave HOLD. Entering is one
@@ -76,12 +78,14 @@ void ApplicationController::plotKeys(uint32_t keys, uint32_t now, bool fine) {
 }
 bool ApplicationController::askCvbsSetup(unsigned row) {
     if (row != plot::Controls::View || plotControls_.options.mode != plot::Mode::Cvbs) return false;
-    openPanel(Panel::CvbsSetup,ui::CvbsSetup{plotControls_.options,view_.waveform().options().mode==plot::Mode::Cvbs,view_.channelView()});
+    openPanel(Panel::CvbsSetup,ui::CvbsSetup{plotControls_.options,view_.waveform().options().mode==plot::Mode::Cvbs,
+        view_.channelView(),CvbsAcquisition::forRunMode(ClockControl::activeMode())});
     return true;
 }
 void ApplicationController::cvbsSetupKeys(uint32_t keys,uint32_t now) {
     if (!keys) return;
-    ui::CvbsSetup setup(plotControls_.options,view_.waveform().options().mode==plot::Mode::Cvbs,view_.channelView());
+    const auto acquisition=CvbsAcquisition::forRunMode(ClockControl::activeMode());
+    ui::CvbsSetup setup(plotControls_.options,view_.waveform().options().mode==plot::Mode::Cvbs,view_.channelView(),acquisition);
     using Outcome=ui::PropertyNavigator::Outcome;
     const auto answer=(keys & Keypad::Mode) ? Outcome::Back : navigator_.keys(keys,setup);
     if (answer == Outcome::Back) {
@@ -99,14 +103,26 @@ void ApplicationController::cvbsSetupKeys(uint32_t keys,uint32_t now) {
     const unsigned source=plotControls_.options.cvbsChannel;
     request.frontend.enabled[source]=true; request.frontend.enabled[source^1]=false;
     request.frontend.range[source]=range; request.probeNumerator[source]=request.probeDenominator[source]=1;
-    request.timebaseNs=500000;
-    CvbsMemory::recommend(request);
+    acquisition.apply(request);
     request.trigger.channel=scope::Channel(source);
+    auto memory=cvbsMemory_;
+    const auto previousAdc=scope::cvbsAdcClock;
+#if OPENOSC_ADC_TIMING_TEST
+    const auto previousTest=scope::adcTimingTest;
+#endif
+    scope::recommendCvbsAdcClock(acquisition.invertedAdc);
     if (!applyScope(request,now,ScopeApply::StageIfHeld)) {
+        scope::cvbsAdcClock=previousAdc;
+#if OPENOSC_ADC_TIMING_TEST
+        scope::adcTimingTest=previousTest;
+#endif
         view_.notify(Tooltip::Unavailable,tr(TextId::MsgFinishDataTransferFirst),now); return;
     }
     plotControls_.channel=source;
-    cvbsMemory_.remember(before,data_.scopeRequest());
+    // applyScope observes manual acquisition changes. This was our own setup
+    // transaction: commit its new applied values against the pre-apply undo.
+    memory.remember(before,data_.scopeRequest());
+    cvbsMemory_=memory;
     if (applyDisplay(plot::Controls::View,now)) closePanel();
 }
 void ApplicationController::serviceCvbsMemory(uint32_t now) {

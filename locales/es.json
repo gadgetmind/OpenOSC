@@ -2891,9 +2891,14 @@
         "cvbs_enable": "Activar",
         "cvbs_apply": "Aplicar",
         "cvbs_system": {"full": "Sistema de color", "short": "Sistema"},
+        "cvbs_full_screen": {"full": "Pantalla completa", "short": "Completa"},
         "cvbs_source": "Fuente",
         "cvbs_setup": "Ajustes CVBS",
-        "cvbs_setup_notice": "Aplica: solo entrada elegida\n1X, 500mV/div, 500us/div\n512K, Registro más largo",
+        "cvbs_setup_notice": {
+            "full": "Aplica: solo entrada elegida\n1X, 500mV/div, {timebase}\n512K, {memory}"
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC invertido",
         "cvbs_record_unavailable": "Memoria de 512K no disponible",
         "cvbs_waiting": "CVBS: esperando campo",
         "controls_eye": "Ojo",

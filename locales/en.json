@@ -2406,9 +2406,18 @@
         "cvbs_enable": "Enable",
         "cvbs_apply": "Apply",
         "cvbs_system": {"full": "Colour system", "short": "System"},
+        "cvbs_full_screen": {"full": "Full screen", "short": "Full"},
         "cvbs_source": "Source",
         "cvbs_setup": "CVBS setup",
-        "cvbs_setup_notice": "Applies: selected input only\n1X, 500mV/div, 500us/div\n512K, Longer record",
+        "cvbs_setup_notice": {
+            "full": "Applies: selected input only\n1X, 500mV/div, {timebase}\n512K, {memory}",
+            "args": [
+                "timebase",
+                "memory"
+            ]
+        },
+        "cvbs_timebase_standard": "500us/div",
+        "cvbs_timebase_360": "500us/div, ADC inverted",
         "cvbs_record_unavailable": "512K record memory unavailable",
         "cvbs_waiting": "CVBS: waiting for field",
         "controls_eye": {

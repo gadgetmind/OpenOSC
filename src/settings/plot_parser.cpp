@@ -74,7 +74,7 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
     static_assert(sizeof modes / sizeof *modes == unsigned(plot::Mode::Eye) + 1, "Every view has its name");
     static constexpr const char *grids[] = {"full", "major", "axes", "none"};
     static constexpr const char *reductions[]={"peak","mean","auto"}, *interpolations[]={"linear","sinc","spline"};
-    if (!integer(object,"cvbs_system",cvbsSystem) || cvbsSystem > 2 || !integer(object, "cvbs_channel", cvbsChannel) || cvbsChannel > 1 || !choice(object, "mode", o.mode, modes) || !choice(object, "style", o.style, styles) ||
+    if (!integer(object,"cvbs_system",cvbsSystem) || cvbsSystem >= plot::cvbs_colour::SystemCount || !integer(object, "cvbs_channel", cvbsChannel) || cvbsChannel > 1 || !choice(object, "mode", o.mode, modes) || !choice(object, "style", o.style, styles) ||
         !choice(object, "grid", o.grid, grids) || !choice(object, "math", o.math, MathNames) ||
         !choice(object,"reduction",o.reduction,reductions) || !choice(object,"interpolation",o.interpolation,interpolations) ||
         !integer(object, "zoom", o.zoom) || !integer(object, "zoom_out", o.zoomOut) || !pan(object, o.panPpb) ||

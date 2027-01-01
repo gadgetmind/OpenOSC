@@ -1,7 +1,10 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/ui/scope/model.hpp"
 #include "openosc/ui/scope/display_scale.hpp"
 #include "openosc/ui/scope/trigger_phase.hpp"
 #include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_picture_counter.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
 #include <new>
 #include <algorithm>
 #include <cmath>
@@ -54,8 +57,7 @@ bool Model::configure(const Options &options) {
     if (!options.valid())
         return false;
     if (options_.mode != options.mode && options.mode == Mode::Cvbs) {
-        new (&spectrum_.videoLine) scope::VideoLineScratch;
-        new (&spectrum_.videoMix) scope::VideoMixScratch;
+        spectrum_.beginVideo();
         cvbs_poc::reset();
     }
     if (options.mode == Mode::Cvbs) {
@@ -136,7 +138,9 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     const auto &m = frame.metadata();
     const bool fresh = !valid_ || m.sequence != metadata_.sequence || m.timestampUs != metadata_.timestampUs;
     // The record's context (what its samples mean); reset adds the plot geometry, which the FFT does not use.
-    bool context = m.samples != metadata_.samples || m.ring != metadata_.ring ||
+    // A DMA freeze can vary a deep record by a few points. CVBS owns a decoded
+    // picture, not a sample-indexed trace; retain it across those size changes.
+    bool context = (options_.mode!=Mode::Cvbs && (m.samples != metadata_.samples || m.ring != metadata_.ring)) ||
                  m.timebaseNs != metadata_.timebaseNs || m.rolling!=metadata_.rolling ||
                  m.interleaveOffset != metadata_.interleaveOffset || m.interleaveMatch != metadata_.interleaveMatch ||
                  m.samplesPerSecond.numerator != metadata_.samplesPerSecond.numerator ||
@@ -178,7 +182,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     // the FFT's input: one calculation replaces the shown result. A plot geometry change does not.
     const bool spectrumInput = fresh || context || waterfallContext || fftMarkerChanged || m.origin != metadata_.origin || m.layout != metadata_.layout ||
         (options_.spectrum.fullRate && (m.triggered != metadata_.triggered || m.triggerIndex != metadata_.triggerIndex));
-    if (!fresh && !dirty_ && !reset && !alignment && !waterfallContext && !fftMarkerChanged && !(options_.mode==Mode::Cvbs && !cvbs_poc::valid()))
+    if (!fresh && !needsFrame() && !reset && !alignment && !waterfallContext && !fftMarkerChanged)
         return true;
     if (!fresh && alignment)
         reset = true;
@@ -193,6 +197,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
         else if (reset) waterfall().redraw();
     } else if (reset) {
         clearHistory();
+        if (options_.mode==Mode::Cvbs) cvbs_poc::reset();
         reference_ = false;
     } else if (fresh && m.rolling) // Each Roll snapshot moves the samples under the columns: no frame average.
         std::memset(storage_.averageValid, 0, sizeof storage_.averageValid);
@@ -229,7 +234,17 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     else if (options_.mode == Mode::Cvbs) {
         cvbs_poc::source(scope::Channel(options_.cvbsChannel));
         cvbs_poc::system(cvbs_colour::System(options_.cvbsSystem));
-        if (fresh || !cvbs_poc::valid()) cvbs_poc::decode(frame, storage_.persistence.bytes(), storage_.persistence.byteCount(), &spectrum_.videoLine, &spectrum_.videoMix);
+        bool heldDeferred=false;
+#if OPENOSC_CVBS_FIELD_LOCK
+        heldDeferred=held_ && cvbs_poc::fieldDeferred();
+#endif
+        if (fresh || !cvbs_poc::valid() || heldDeferred) {
+            if (cvbs_poc::decode(frame, storage_.persistence.bytes(), storage_.persistence.byteCount(), &spectrum_.videoLine, &spectrum_.videoMix,!held_,&spectrum_.videoArea,&spectrum_.videoSync))
+                cvbsPictures.decoded(m.sequence, m.timestampUs);
+            // Failure is a result too. HOLD must not scan/redraw this record on
+            // every UI refresh; a later reset or settings change permits retry.
+            cvbsRevision_=cvbs_poc::revision();
+        }
     }
     else if (storage_.persistence.phosphor()) success = projectPhosphor(frame, fresh, now, cache);
     else if (!options_.spectrumOnly()) success = projectTime(frame, fresh, now, cache);
@@ -287,6 +302,9 @@ void Model::prepareSingle() {
     for (unsigned c = 0; c < 2; ++c) storage_.persistence.clearPhosphor(c);
 }
 void Model::hold(bool held, uint32_t now) {
+#if OPENOSC_CVBS_FIELD_LOCK
+    if (held && !held_ && options_.mode==Mode::Cvbs && cvbs_poc::fieldDeferred()) dirty_=true;
+#endif
     if (held && !held_) heldAt_ = now;
     if (!held && held_) {
         auto &plane = storage_.persistence;
