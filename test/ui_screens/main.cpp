@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 // The main screens in every language of locales/languages.json, drawn by the real views
 // (scripts/test_ui_screens.py builds and runs this). Coverage includes Scope, FFT, FFT waterfall, Trigger and
 // Analyze panels, DMM digital, analog, live trend and menus, the generator and its panels, the Bode plot, results
@@ -7,6 +8,7 @@
 // outside its parent or the screen, no text shortened by its buffer (i18n::truncations).
 // argv[1]: the output directory (report.tsv; with --screenshots, <code>-<screen>.bmp).
 #include "channel_filters.hpp"
+#include "cvbs_hold.hpp"
 #include "cursor_values.hpp"
 #include <cassert>
 #include "openosc/ui/components/recorder_view.hpp"
@@ -28,6 +30,10 @@
 #include "openosc/ui/editors/generator_editor.hpp"
 #include "openosc/ui/editors/meter_menu.hpp"
 #include "openosc/ui/editors/scope_actions.hpp"
+#include "openosc/ui/editors/cvbs_setup.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
+#include "../test_cvbs_poc/timing_fixture.hpp"
 #include "openosc/ui/editors/waveform_clone_properties.hpp"
 #include "openosc/ui/scope/display_properties.hpp"
 #include "openosc/ui/editors/meter_current_loop_properties.hpp"
@@ -638,11 +644,12 @@ bool waterfallView(ApplicationView &view, lv_display_t *display, const Theme &th
     if (!model.storage().persistence.hasPixels()) fail("Y-T drew no trail");
     plot::Controls controls;
     controls.options = options;
-    controls.adjust(plot::Controls::View, -1); // Y-T steps back to the last view (Eye), then the one before.
+    controls.adjust(plot::Controls::View, -1); // Y-T steps back through CVBS and Eye to Waterfall.
+    controls.adjust(plot::Controls::View, -1);
     controls.adjust(plot::Controls::View, -1);
     char name[32];
     controls.choiceName(plot::Controls::View, controls.choice(plot::Controls::View), name, sizeof name);
-    if (controls.options.mode != plot::Mode::Waterfall || controls.choices(plot::Controls::View) != 6 ||
+    if (controls.options.mode != plot::Mode::Waterfall || controls.choices(plot::Controls::View) != 7 ||
         std::strcmp(name, tr(TextId::ControlsWaterfall)) != 0)
         fail("View does not list Waterfall before Eye");
     options = controls.options;
@@ -1006,9 +1013,11 @@ bool eyeView(ApplicationView &view, lv_display_t *display, const Theme &theme, c
     plot::Controls controls;
     controls.options = widget.options();
     controls.adjust(plot::Controls::View, -1);
+    if (controls.options.mode != plot::Mode::Cvbs) fail("View does not list CVBS last");
+    controls.adjust(plot::Controls::View, -1);
     char name[32];
     controls.choiceName(plot::Controls::View, controls.choice(plot::Controls::View), name, sizeof name);
-    if (controls.options.mode != plot::Mode::Eye || std::strcmp(name, tr(TextId::ControlsEye)) != 0) fail("View does not list Eye last");
+    if (controls.options.mode != plot::Mode::Eye || std::strcmp(name, tr(TextId::ControlsEye)) != 0) fail("View does not list Eye before CVBS");
     auto options = controls.options;
     widget.configure(options);
     if (capture(1, false) != 1 || capture(1, false) != 1 || capture(2, false) != 2) fail("a record folded no or twice");
@@ -1093,6 +1102,144 @@ bool eyeView(ApplicationView &view, lv_display_t *display, const Theme &theme, c
         controls.value(controls.row(i), value, sizeof value);
         if (!value[0] && controls.row(i) != plot::Controls::Clear) fail("an eye row has no value");
     }
+    controls.options.mode=plot::Mode::Cvbs;
+    controls.open(plot::Controls::CvbsSource);
+    if(controls.group!=plot::Controls::Group::Cvbs || controls.count()!=2 || controls.row(0)!=plot::Controls::View)
+        fail("CVBS page must contain View and Source");
+    controls.adjust(plot::Controls::CvbsSource,1);
+    if(controls.options.cvbsChannel!=1) fail("CVBS source did not select CH2");
+    char sourceName[16];
+    controls.view.swapped=true;
+    controls.choiceName(plot::Controls::CvbsSource,1,sourceName,sizeof sourceName);
+    if(std::strcmp(sourceName,"CH1")) fail("CVBS source must respect swapped display labels");
+    controls.view.swapped=false;
+    {
+        plot::Options applied; applied.mode=plot::Mode::Cvbs;
+        auto draft=applied;
+        ui::CvbsSetup setup(draft);
+        if(setup.nameId(0)!=TextId::CvbsEnable || !setup.noticeAfterRows()) fail("CVBS Enable must precede its settings notice");
+        if(!setup.choose(1,1) || !setup.choose(2,2) || draft.cvbsChannel!=1 || draft.cvbsSystem!=2)
+            fail("CVBS setup choices did not edit the draft");
+        if(applied.cvbsChannel || applied.cvbsSystem) fail("CVBS drafts changed applied options");
+        if(setup.choose(1,2) || setup.choose(2,plot::cvbs_colour::SystemCount)) fail("CVBS setup accepted invalid choices");
+        if(ui::CvbsSetup(draft,true).nameId(0)!=TextId::CvbsApply) fail("CVBS reopen needs Apply");
+        ui::CvbsSetup higher(draft,true,{},CvbsAcquisition{true});
+        if(!std::strstr(higher.notice(),"ADC inverted") || !std::strstr(higher.notice(),"Longer record") ||
+           !std::strstr(setup.notice(),"500us/div") || !std::strstr(setup.notice(),"Longer record"))
+            fail("CVBS setup must describe the selected acquisition profile");
+        if(ui::ScopeActions(applied).nameId(ui::ScopeActions::Display)!=TextId::AnalyzeDisplay)
+            fail("CVBS must not rename Analyze Display");
+        controls.options=applied; controls.listing=true;
+        ui::DisplayProperties displayList(controls);
+        const unsigned count=displayList.count();
+        if(count!=12 || displayList.row(0)!=plot::Controls::View)
+            fail("Display must retain its View entry without a separate CVBS setup row");
+        controls.options.mode=plot::Mode::Time;
+        if(displayList.count()!=count) fail("Display entries must not change with View");
+    }
+    // The experimental CVBS view borrows the same bitmap: leaving it must still allow Eye to fold.
+    options.mode = plot::Mode::Cvbs;
+    widget.configure(options);
+    m.sequence = 15;
+    view.capture(scope::FrameView(m, record.banks, record.words.size()), false, 0, DataStatus::Ok);
+    lv_obj_invalidate(lv_screen_active());
+    lv_refr_now(display);
+    if (std::strcmp(lv_label_get_text(view.softKeys().value(3)), "CVBS") != 0)
+        fail("CVBS Analyze card label missing");
+    for (unsigned system=0; system<plot::cvbs_colour::SystemCount; ++system) {
+        options.cvbsSystem=system;
+        widget.configure(options);
+        view.capture(scope::FrameView(m, record.banks, record.words.size()), false, 0, DataStatus::Ok);
+        lv_obj_invalidate(lv_screen_active()); lv_refr_now(display);
+        const char *expected=system==0 ? tr(TextId::Auto) : plot::cvbs_colour::name(plot::cvbs_colour::System(system));
+        if (std::strcmp(lv_label_get_text(view.softKeys().value(1)),expected))
+            fail("CVBS F2 must show the saved colour system choice");
+    }
+    options.cvbsSystem=0; widget.configure(options);
+    if (!std::strchr(ui::CvbsSetup{options}.notice(), '\n'))
+        fail("CVBS setup notice lacks the recommended-settings line break");
+#if OPENOSC_CVBS_FIELD_LOCK
+    // Check the ordinary quality captions here; field suffixes are checked below.
+    plot::cvbs_poc::preferredField(0);
+#endif
+    for(auto quality:{plot::cvbs_poc::ColourMode::Off,plot::cvbs_poc::ColourMode::MonoHigh,plot::cvbs_poc::ColourMode::High,plot::cvbs_poc::ColourMode::Fast}) {
+        plot::cvbs_poc::colourMode(quality);
+        view.capture(scope::FrameView(m, record.banks, record.words.size()), false, 0, DataStatus::Ok);
+        lv_obj_invalidate(lv_screen_active());lv_refr_now(display);
+        const char *caption=lv_label_get_text(view.softKeys().value(2));
+        char expected[64];
+        std::snprintf(expected, sizeof expected, "%s%s", tr(plot::cvbs_poc::isHigh(quality) ?
+                      TextId::VideoQuality : TextId::VideoFast, i18n::Variant::Short),
+                      plot::cvbs_poc::isMono(quality) ? "" : "*");
+        if(std::strcmp(caption,expected)!=0)
+            fail("CVBS colour card should show the mode and fallback marker only");
+    }
+#if OPENOSC_CVBS_FIELD_LOCK
+    // Retaining an HQ picture must survive DMA-sized record variations, then
+    // HOLD must decode its own stored record instead of the previously shown one.
+    {
+        auto samples=[](double start,unsigned count) {
+            std::vector<uint16_t> data(count);
+            for(unsigned i=0;i<count;++i)data[i]=uint8_t(std::fmod(start+i/10000000.0,64e-6)<12e-6 ? -10 : 30);
+            for(int f=-1;f<4;++f) {
+                auto add=[&](double from,double to,double step,double width) {
+                    for(double line=from;line<=to+.001;line+=step) {
+                        const double at=f*.04+(line-1)*64e-6-start;
+                        const int64_t first=std::max<int64_t>(0,std::ceil(at*10000000));
+                        const int64_t last=std::min<int64_t>(count,std::ceil((at+width)*10000000));
+                        if(first<last)std::fill(data.begin()+first,data.begin()+last,uint8_t(-60));
+                    }
+                };
+                add(1,3,.5,27.3e-6);add(3.5,5.5,.5,2.35e-6);add(6,310,1,4.7e-6);
+                add(311,313,.5,2.35e-6);add(313.5,315.5,.5,27.3e-6);
+                add(316,318,.5,2.35e-6);add(319,623,1,4.7e-6);add(623.5,625.5,.5,2.35e-6);
+            }
+            return data;
+        };
+        auto show=[&](const std::vector<uint16_t> &words,unsigned seq,bool held) {
+            auto meta=m;meta.samples=meta.ring=words.size();meta.origin=0;meta.layout=scope::Layout::Linear;
+            meta.sequence=seq;meta.timestampUs=seq*80000;meta.samplesPerSecond={10000000,1};meta.timebaseNs=500000;
+            meta.channels[0].enabled=true;meta.channels[1].enabled=false;meta.clearTrigger();
+            const uint16_t *banks[]={words.data(),nullptr,nullptr,nullptr};
+            view.capture(scope::FrameView(meta,banks,words.size()),held,0,DataStatus::Ok);
+        };
+        plot::cvbs_poc::colourMode(plot::cvbs_poc::ColourMode::MonoHigh);
+        plot::cvbs_poc::preferredField(2);
+        const auto first=samples(.001,524288),second=samples(.021,524284);
+        show(first,101,false);
+        if(!plot::cvbs_poc::valid() || plot::cvbs_poc::signalInfo().field!=2)fail("CVBS model field baseline failed");
+        const auto *pixels=plot::cvbs_poc::pixels();
+        const std::vector<uint8_t> saved(pixels,pixels+plot::cvbs_poc::Width*plot::cvbs_poc::Height);
+        show(second,102,false);
+        if(!plot::cvbs_poc::fieldDeferred() || !plot::cvbs_poc::valid() ||
+           std::memcmp(saved.data(),plot::cvbs_poc::pixels(),saved.size()))fail("CVBS model cleared deferred picture on size change");
+        show(second,102,true);
+        if(plot::cvbs_poc::fieldDeferred() || plot::cvbs_poc::signalInfo().field!=1)fail("CVBS HOLD did not render its own record");
+    }
+    for(unsigned field : {1u,2u,0u}) {
+        plot::cvbs_poc::preferredField(field);
+        for(auto quality : {plot::cvbs_poc::ColourMode::High,plot::cvbs_poc::ColourMode::MonoHigh,plot::cvbs_poc::ColourMode::Fast}) {
+            plot::cvbs_poc::colourMode(quality);
+            view.capture(scope::FrameView(m,record.banks,record.words.size()),false,0,DataStatus::Ok);
+            lv_obj_invalidate(lv_screen_active());lv_refr_now(display);
+            const char *caption=lv_label_get_text(view.softKeys().value(2));
+            const bool suffix=std::strchr(caption,'/')!=nullptr;
+            if(suffix!=(field && plot::cvbs_poc::isHigh(quality))) fail("Field experiment caption applies only to HQ");
+        }
+    }
+#endif
+    plot::cvbs_poc::colourMode(plot::cvbs_poc::ColourMode::Off);
+    if (view.scopeFooter().pages().count() < 2 || view.scopeFooter().pages().kind() != ui::FooterPages::Kind::Cvbs)
+        fail("CVBS footer pages missing");
+    else {
+        while (view.scopeFooter().pages().page() != 0) view.scopeFooterPage();
+        view.scopeFooterPage();
+        if (view.scopeFooter().pages().cvbsPage() != 1) fail("CVBS footer does not cycle");
+        view.scopeFooterPage();
+    }
+    options.mode = plot::Mode::Eye;
+    widget.configure(options);
+    if (capture(16, false) != 1) fail("Eye did not resume after the CVBS view");
     if (ok) std::puts("Eye: a fold a record, HOLD, palette, footer pages, mask, clears on its fold, keeps on pan/FFT/persistence, no Y-T trail, Roll once, Y-T clean, its page");
     return ok;
 }
@@ -1102,6 +1249,7 @@ int main(int argc, char **argv) {
     directory = argv[1];
     screenshots = argc > 2 && !std::strcmp(argv[2], "--screenshots");
     lv_init();
+    if (argc>2 && !std::strcmp(argv[2], "--cvbs-hold-only")) return cvbsHeldFailure() ? 0 : 1;
     auto *display = lv_display_create(320, 240);
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, screens[0], screens[1], sizeof screens[0], LV_DISPLAY_RENDER_MODE_DIRECT);
@@ -1114,7 +1262,7 @@ int main(int argc, char **argv) {
         std::puts("Menu rows clip tall glyphs");
         return 1;
     }
-    if (!filteredClipWindow() || !filteredColumns()) return 1;
+    if (!filteredClipWindow() || !filteredColumns() || !cvbsHeldFailure()) return 1;
     if (!trendOverloads()) {
         std::puts("DMM trend overload and span changes FAILED");
         return 1;
@@ -1290,6 +1438,19 @@ int main(int argc, char **argv) {
     for (unsigned l = 0; l < i18n::languageCount(); ++l) {
         i18n::select(uint8_t(l));
         language = i18n::code(uint8_t(l));
+        // FooterPanel stores 23 UTF-8 bytes and places the value at x=40.
+        // Standard identifiers are invariant acronyms, as in Video Trigger.
+        for(const char *caption:{"CVBS","PAL","NTSC","NTSC-J","PAL-60","NTSC4.43","PAL-M","PAL-N"})
+            if(ui::Elements::textWidth(caption,12)>72) return 1;
+        // Check both new scan strings with the actual locale font and shaping.
+        for(auto id:{TextId::VideoScan,TextId::VideoInterlaced}) {
+            const auto *text=i18n::tr(id,i18n::Variant::Short);
+            const int available=id==TextId::VideoScan ? 36 : ui::ScopeFooterLayout::text(1).width-40;
+            if(std::strlen(text)>=sizeof(ui::FooterPanel::Text{}.text) || ui::Elements::textWidth(text,11)>available) {
+                std::printf("%s FAILED: CVBS scan label does not fit: %s\n",language.c_str(),text);
+                return 1;
+            }
+        }
         ui::TextDiagnostics::clear();
         i18n::resetTruncations();
         findings.clear();
@@ -1554,6 +1715,147 @@ int main(int argc, char **argv) {
             eyeControls.options = view.waveform().options();
             eyeControls.open(plot::Controls::EyeClockSource);
             panel("display-eye", ui::DisplayProperties(eyeControls));
+        }
+        {
+            plot::Options draft;
+            draft.mode=plot::Mode::Cvbs;
+            panel("cvbs-setup",ui::CvbsSetup{draft});
+            draft.cvbsChannel=1; draft.cvbsSystem=1;
+            panel("cvbs-apply",ui::CvbsSetup{draft,true});
+            panel("cvbs-setup-360",ui::CvbsSetup{draft,false,{},CvbsAcquisition{true}});
+            panel("cvbs-apply-360",ui::CvbsSetup{draft,true,{},CvbsAcquisition{true}});
+        }
+        {
+            plot::Controls cvbsControls;
+            cvbsControls.options.mode=plot::Mode::Cvbs;
+            cvbsControls.options.cvbsChannel=1;
+            cvbsControls.open(plot::Controls::CvbsSource);
+            panel("display-cvbs",ui::DisplayProperties(cvbsControls));
+        }
+        // Worst-case HQ caption, through the real soft-key card
+        // and every locale's fonts. Decoder behaviour is tested independently.
+        {
+            fresh();
+            begin("cvbs-hq-caption");
+            char value[32];
+            std::snprintf(value,sizeof value,"%s/1?*",tr(TextId::VideoQuality,i18n::Variant::Short));
+            if(ui::Elements::textWidth(value,11)>ui::ScreenLayout::ButtonWidth-8) return 1;
+            lv_label_set_text(view.softKeys().value(2),value);
+            shot(display);
+        }
+        // Real CVBS readouts in every locale: confirmed 240p/288p and a partial
+        // capture whose H is measured but whose V rate and scan stay unknown.
+        for (unsigned length : {262u,312u,0u}) {
+            plot::cvbs_poc::preferredField(1);
+            fresh();
+            begin(length==262 ? "cvbs-240p" : length==312 ? "cvbs-288p" : "cvbs-partial");
+            view.measurement(state);
+            auto shown=view.waveform().options(); shown.mode=plot::Mode::Cvbs;
+            view.waveform().configure(shown);
+            const double line=length==262 ? 1001.0/15750000 : 64e-6;
+            const auto words=video_fixture::make(140000000.0/11,length ? 524288 : 280000,line,length,
+                length ? .001 : -.001,video_fixture::Picture::Bar);
+            auto m=metadata;
+            m.samples=m.ring=words.size(); m.origin=0; m.layout=scope::Layout::Linear;
+            m.samplesPerSecond={140000000,11}; m.timebaseNs=500000;
+            m.channels[0].enabled=true; m.channels[1].enabled=false;
+            m.clearTrigger();
+            const uint16_t *input[]{words.data(),nullptr,nullptr,nullptr};
+            plot::cvbs_poc::colourMode(plot::cvbs_poc::ColourMode::Off);
+            plot::cvbs_poc::reset();
+            for (unsigned n=0;n<3;++n,++m.sequence)
+                view.capture(scope::FrameView(m,input,words.size()),false,0,DataStatus::Ok);
+            if (!plot::cvbs_poc::valid() || bool(length)!=plot::cvbs_poc::signalInfo().progressive) return 1;
+            // HQ field preference is meaningful for interlace/unknown scan,
+            // but must not label a confirmed progressive picture as HQ/1?.
+            for (auto quality : {plot::cvbs_poc::ColourMode::MonoHigh,plot::cvbs_poc::ColourMode::High}) {
+                plot::cvbs_poc::colourMode(quality);
+                for (unsigned n=0;n<3;++n,++m.sequence)
+                    view.capture(scope::FrameView(m,input,words.size()),false,0,DataStatus::Ok);
+                view.captureStatus(DataStatus::Ok,false);
+                const char *caption=lv_label_get_text(view.softKeys().value(2));
+                if (bool(length)!=plot::cvbs_poc::signalInfo().progressive ||
+                    (length ? std::strchr(caption,'/')!=nullptr : std::strstr(caption,"/1")==nullptr)) return 1;
+            }
+            plot::cvbs_poc::colourMode(plot::cvbs_poc::ColourMode::Off);
+            for (unsigned n=0;n<3;++n,++m.sequence)
+                view.capture(scope::FrameView(m,input,words.size()),false,0,DataStatus::Ok);
+            // Ordinary trigger mode/wait state cannot replace CVBS RUN/STOP.
+            for(auto triggerMode : {scope::TriggerMode::Auto,scope::TriggerMode::Normal,scope::TriggerMode::Single}) {
+                view.scopeTriggerState(triggerMode,true);
+                view.captureStatus(DataStatus::Ok,false);
+                if(!findLabel(lv_screen_active(),"RUN")) return 1;
+                view.captureStatus(DataStatus::Ok,true);
+                if(!findLabel(lv_screen_active(),"STOP")) return 1;
+            }
+            view.scopeTriggerState(scope::TriggerMode::Auto,false);
+            view.captureStatus(DataStatus::HardwareError,false);
+            if(!findLabel(lv_screen_active(),tr(TextId::StatusCaptureError))) return 1;
+            // A staged sample rate in HOLD must not relabel the displayed record.
+            auto pending=m; pending.samplesPerSecond={22500000,1};
+            view.scopeSettings(pending,0);
+            view.captureStatus(DataStatus::Ok,true);
+            if(!findLabel(lv_screen_active(),"CH1 12.7MS/s")) return 1;
+            shown.cvbsChannel=1; view.waveform().configure(shown);
+            view.captureStatus(DataStatus::Ok,true);
+            if(!findLabel(lv_screen_active(),"CH2 12.7MS/s")) return 1;
+            auto channels=view.channelView(); channels.swapped=true; view.channelView(channels);
+            if(!findLabel(lv_screen_active(),"CH1 12.7MS/s")) return 1;
+            channels.swapped=false; view.channelView(channels);
+            shown.cvbsChannel=0; view.waveform().configure(shown);
+            view.scopeSettings(m,0);
+            ++m.sequence; // Source selection invalidates the cached projection.
+            view.capture(scope::FrameView(m,input,words.size()),false,0,DataStatus::Ok);
+            view.captureStatus(DataStatus::Ok,false);
+            while (view.scopeFooter().pages().page()!=0) view.scopeFooterPage();
+            if (length) view.scopeFooterPage();
+            shot(display);
+            if (length==312) {
+                const auto viewport=view.waveform().model().viewport();
+                const auto *pixels=plot::cvbs_poc::pixels();
+                const std::vector<uint8_t> saved(pixels,pixels+plot::cvbs_poc::Width*plot::cvbs_poc::Height);
+                const unsigned infoPage=view.scopeFooter().pages().page();
+                for(unsigned n=0;n<view.scopeFooter().pages().count();++n) {
+                    view.scopeFooterPage();
+                    if(view.cvbsPictureOnly()) return 1; // REL has information pages only.
+                }
+                view.toggleCvbsPicture();
+                if(!view.cvbsPictureOnly() || !plot::cvbs_poc::fullPicture()) return 1;
+                view.capture(scope::FrameView(m,input,words.size()),true,0,DataStatus::Ok);
+                const auto *fullPixels=plot::cvbs_poc::pixels();
+                const std::vector<uint8_t> fullSaved(fullPixels,fullPixels+saved.size());
+                if(!plot::cvbs_poc::valid())return 1;
+                // Status updates must stay beneath the picture, including when
+                // entering this page in HOLD without another acquired record.
+                view.fps(true,8); view.usbConnected(true); view.generatorActive(true);
+                view.clockProfile(true,2);
+                begin("cvbs-picture-only"); shot(display);
+                for(unsigned y=0;y<240;++y) for(unsigned x=0;x<320;++x) {
+                    const unsigned v=fullSaved[(y*plot::cvbs_poc::Height/240)*plot::cvbs_poc::Width+x*plot::cvbs_poc::Width/320];
+                    const uint16_t expected=uint16_t((v>>3)<<11 | (v>>2)<<5 | (v>>3));
+                    if(front[y*320+x]!=expected) {
+                        std::printf("Full-screen CVBS obscured at %u,%u\n",x,y); return 1;
+                    }
+                }
+                plot::Options draft=shown;
+                view.properties(ui::CvbsSetup{draft,true},0);
+                if(view.cvbsPictureOnly()) return 1; // F4/menu escapes the picture.
+                begin("cvbs-picture-menu"); shot(display);
+                view.measurement(state);
+                if(!view.cvbsPictureOnly()) return 1; // Closing it returns to this page.
+                view.toggleCvbsPicture();
+                view.capture(scope::FrameView(m,input,words.size()),true,0,DataStatus::Ok);
+                if(plot::cvbs_poc::fullPicture() || view.cvbsPictureOnly() || view.scopeFooter().pages().page()!=infoPage ||
+                   view.waveform().model().viewport().width!=viewport.width ||
+                   view.waveform().model().viewport().height!=viewport.height ||
+                   std::memcmp(saved.data(),plot::cvbs_poc::pixels(),saved.size())) return 1;
+                begin("cvbs-picture-restored"); shot(display);
+                view.toggleCvbsPicture();
+                shown.mode=plot::Mode::Time; view.waveform().configure(shown);
+                view.capture(frame,false,0,DataStatus::Ok);
+                if(view.cvbsPictureOnly()) return 1;
+                begin("cvbs-picture-exit-yt"); shot(display);
+            }
         }
         // Advanced MATH (docs/SCOPE_MATH.md): a noisy 1 kHz sine on CH1 cleaned by the low-pass; CH1 x CH2;
         // units on the scale card, unavailable filters, and operation-specific rows.
@@ -2671,6 +2973,15 @@ int main(int argc, char **argv) {
         view.notify(Tooltip::Critical, longer, lv_tick_get());
         shot(display);
         view.service(lv_tick_get() + 10000);
+
+        for(const char *h : {"-1.4", "+1.4"}) {
+            begin("cvbs-position-notice");
+            char text[128];
+            i18n::format<TextId::CvbsPicturePosition>(text,sizeof text,h,"-32");
+            view.notify(Tooltip::Done,text,lv_tick_get());
+            shot(display);
+            view.service(lv_tick_get()+10000);
+        }
 
         unsigned critical = 0;
         for (unsigned i = 0; i < ui::TextDiagnostics::count(); ++i) {

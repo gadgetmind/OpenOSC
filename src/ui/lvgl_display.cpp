@@ -1,4 +1,6 @@
 #include "openosc/ui/lvgl_display.hpp"
+#include "openosc/ui/scope/cvbs_picture_counter.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/display/boot_splash.hpp"
 #include "openosc/display/display.hpp"
@@ -143,7 +145,7 @@ bool LvglDisplay::initialize() {
 bool LvglDisplay::complete(uint32_t now) {
     if (!flip_.pending()) return true;
     const void *shown = flip_.done(now);
-    if (!shown) return false;
+    if (!shown) { plot::cvbs_flow::block(plot::cvbs_flow::Reason::LcdPending); return false; }
     adopt(shown);
     return true;
 }
@@ -151,6 +153,10 @@ bool LvglDisplay::complete(uint32_t now) {
 void LvglDisplay::adopt(const void *shown) {
     front_ = static_cast<uint16_t *>(const_cast<void *>(shown));
     ++flushes_;
+    plot::cvbsPictures.completed();
+#if OPENOSC_CVBS_PROFILE
+    plot::cvbs_profile::presented(plot::cvbsPictures.pictures(),Board::milliseconds());
+#endif
     lv_display_flush_ready(display_);
 }
 void LvglDisplay::render() {
@@ -193,10 +199,16 @@ void LvglDisplay::flush(lv_display_t* display, const lv_area_t*, uint8_t* pixels
     if (!lv_display_flush_is_last(display)) { lv_display_flush_ready(display); return; } // Direct mode: drawn in place.
     __DSB();
     ++self.presented_;
+    plot::cvbsPictures.submitted();
+    plot::cvbs_profile::submitted();
     if (self.borrowed_) {
         // The panel is already scanning the only draw buffer. Leave the
         // borrowed pixels untouched, even through a display sleep/wake cycle.
         ++self.flushes_;
+        plot::cvbsPictures.completed();
+#if OPENOSC_CVBS_PROFILE
+        plot::cvbs_profile::presented(plot::cvbsPictures.pictures(),Board::milliseconds());
+#endif
         lv_display_flush_ready(display);
         return;
     }

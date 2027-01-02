@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/gd32h737/hot_code.h"
 #include "openosc/acquisition/capture.hpp"
 #include "openosc/acquisition/capture_faults.hpp"
@@ -10,6 +11,7 @@
 #include "openosc/platform/dma_stream.hpp"
 #include "openosc/platform/usb_trace.hpp"
 #include "capture_lanes.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -67,6 +69,12 @@ void CaptureDma::freezeRecord() {
     }
     if (!quiesce(false)) return; // Still Capturing: the memory stays with the capture until a stop succeeds.
     frozen_=true;
+#if OPENOSC_CVBS_FLOW_TRACE
+    if(videoSync_) plot::cvbs_flow::trace.frozen(plot::cvbs_flow::now());
+#endif
+#if OPENOSC_CVBS_OVERLAP
+    if (videoSync_) plot::cvbs_profile::captureFrozen(metadata_.sequence);
+#endif
 }
 bool CaptureDma::splitWindow(const uint64_t (&lanes)[4],const uint32_t (&served)[4]) {
     if (HistorySchedule::window(buffer_,lanes,served,stopped_,split_)) {
@@ -146,7 +154,24 @@ void CaptureDma::publishTriggered() {
                                            trigger_.type==TriggerType::Video ? 120 : 0);
 #endif
     const bool waited=!autoWaiting_ || Board::milliseconds()-autoSince_>=wait;
-    auto frame=TriggerRecord::select(ring,trigger_,requestedSamples_,target,forced_,comparatorEvent_,waited,arm,slack_);
+    FrameView frame;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    uint64_t cvbsFirst=0;
+    if (videoSync_) {
+        // Freeze/drain/window validation and mailbox ownership are unchanged.
+        // Do not shift this scheduled window onto an unrelated waveform edge.
+        const uint32_t count=std::min(metadata.samples,requestedSamples_);
+        cvbsFirst=end-count;
+        if(cvbsCaptureSync.fullPicture() && gate_.videoPredicted()) {
+            if(!CvbsCaptureSync::anchoredWindow(first,end,event,count,pre,cvbsFirst)) {
+                cvbsCaptureSync.forget();
+                mailbox_.cancel(); status_=DataStatus::NoData; return;
+            }
+        }
+        frame=ring.slice(uint32_t(cvbsFirst-first),count).withPretrigger(pre);
+    } else
+#endif
+        frame=TriggerRecord::select(ring,trigger_,requestedSamples_,target,forced_,comparatorEvent_,waited,arm,slack_);
     if (!frame.valid()) {
         if (trigger_.qualified()) ++misses_;
         mailbox_.cancel(); status_=DataStatus::NoData; return; // A comparator event must agree with the raw edge.
@@ -169,9 +194,21 @@ void CaptureDma::publishTriggered() {
     metadata_=frame.metadata();
     // An Auto or forced record without an accepted edge: retain the capture's decision for readers.
     edgeless_=!frame.metadata().triggered;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    if (videoSync_) edgeless_=false; // No waveform edge search was performed.
+#endif
     edgelessSequence_=frame.metadata().sequence; edgelessTimestamp_=frame.metadata().timestampUs;
     __DMB();
     if (mailbox_.publish(frame)) {
+#if OPENOSC_CVBS_CAPTURE_SYNC
+        if (videoSync_) {
+            // The selected slice may precede the stopped ring's end. The cursor counts DMA
+            // transfers, converted to logical points above; CH2 byte captures
+            // use exactly the same mapping as CH1.
+            const int64_t anchor=int64_t(event)-int64_t(cvbsFirst);
+            cvbsCaptureSync.anchor(frame.metadata(),eventStamp_,anchor,gate_.videoPredicted());
+        }
+#endif
         ++completed_; status_=DataStatus::Ok; autoWaiting_=false;
         if (accepted && trigger_.holdoffUs) holdoff_.accept(eventStamp_,int64_t(lag*(1e9/metadata_.samplesPerSecond.value())));
     }

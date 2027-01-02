@@ -56,6 +56,7 @@ private:
 #endif
     void cursorsPage();
 #if !defined(OPENOSC_LITE)
+    void cvbsPage();
     void eyePage(); // The eye diagram's measurements (Mode::Eye): levels and width, or edge and timing.
 #endif
 #if OPENOSC_PLUGINS

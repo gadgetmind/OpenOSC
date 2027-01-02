@@ -1,8 +1,10 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/application/controller.hpp"
 #include "openosc/application/menu_rows.hpp"
 #include "openosc/application/plugin_display.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/platform/input.hpp"
+#include "openosc/platform/input_service.hpp"
 #include "openosc/ui/editors/scope_actions.hpp"
 #include "openosc/acquisition/timebases.hpp"
 #include "openosc/acquisition/ranges.hpp"
@@ -11,6 +13,9 @@
 #include "openosc/ui/scope/plugin_choice.hpp"
 #include "openosc/ui/scope/trace_move.hpp"
 #include "openosc/ui/scope/view_zoom.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -337,11 +342,33 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
     }
     syncCursorFocus();
     syncZoomFocus();
+    if ((keys & Keypad::F1) && plot::isCvbs(view_.waveform().options().mode)) {
+        if (!(repeated & Keypad::F1)) { view_.toggleCvbsPicture(); dataRefresh_=true; }
+        return;
+    }
     // F3 (issue #95): from another card only the Trigger card; on it each tap the next mode, Auto,
     // Normal, Single (held: staged for the next RUN). The source is in its menu.
     if (keys & Keypad::F3) {
+        if(plot::isCvbs(view_.waveform().options().mode)) {
+            if(!(repeated & Keypad::F3)) {
+                using namespace plot::cvbs_poc;
+                colourMode(nextMode(colourMode()));
+            }
+            return;
+        }
         if (focus_ != plot::Focus::Trigger) setScopeFocus(plot::Focus::Trigger);
         else triggerModeStep(now);
+        return;
+    }
+    if ((keys & Keypad::F2) && plot::isCvbs(view_.waveform().options().mode)) {
+        if (!(repeated & Keypad::F2)) {
+            auto options = view_.waveform().options();
+            options.cvbsSystem = (options.cvbsSystem + 1) % plot::cvbs_colour::SystemCount;
+            view_.waveform().configure(options);
+            queuePlotSave(now); // The same saved choice as the CVBS setup screen.
+            dataRefresh_ = true; // Re-decode the held record too; acquisition stays unchanged.
+            setScopeFocus(focus_);
+        }
         return;
     }
     if (keys & Keypad::Menu) { // Zoom & Pan: the menu of the card it came from.
@@ -364,12 +391,34 @@ void ApplicationController::scopeKeys(uint32_t keys, uint32_t now, bool fine, ui
         return;
     }
     holdKeys(keys, now);
-    if (keys & Keypad::Relative) view_.scopeFooterPage(); // REL has no other Scope use; its hold is power.
+    if (keys & Keypad::Relative) {
+#if OPENOSC_ADC_TIMING_TEST && OPENOSC_CVBS_PROFILE
+        if(plot::isCvbs(view_.waveform().options().mode) && plot::cvbs_profile::visible) {
+            if(!(repeated & Keypad::Relative)) scope::adcTimingTest.next();
+            dataRefresh_=true; // HOLD redraws the choice, without acquiring/relabeling its record.
+        } else
+#endif
+            view_.scopeFooterPage(); // Its hold remains power; CVBS full-screen is on F1.
+    }
     if (keys & Keypad::F1) cycleScopeTrace(plot::Focus::Scale);
     if (keys & Keypad::F2) cycleScopeTrace(plot::Focus::Position);
     setScopeFocus(focus_);
     const uint32_t arrows = keys & Arrows;
     if (!arrows) return;
+    if(plot::isCvbs(view_.waveform().options().mode)) {
+        using namespace plot::cvbs_poc;
+        auto p=position();
+        static PositionKeys positionKeys;
+        positionKeys.apply(p,arrows,InputService::keys(),repeated);
+        position(p); p=position();
+        char text[80],h[16],v[16];
+        std::snprintf(h,sizeof h,"%s%d.%d",p.horizontal<0 ? "-" : "+",std::abs(p.horizontal)/10,std::abs(p.horizontal)%10);
+        std::snprintf(v,sizeof v,"%+d",p.vertical);
+        i18n::format<TextId::CvbsPicturePosition>(text,sizeof text,h,v);
+        view_.notify(Tooltip::Done,text,now);
+        dataRefresh_=true;
+        return;
+    }
     if (focus_ == plot::Focus::Zoom) { zoomKeys(arrows, now, fine); return; }
     if (focus_ == plot::Focus::Cursor) { moveCursor(arrows, now, fine); return; }
     if (focus_ == plot::Focus::Trigger && (arrows & (Keypad::Up | Keypad::Down))) {
@@ -493,6 +542,12 @@ bool ApplicationController::scopeScreen() const {
 // it (Cancel: its release before the hold, the countdown hidden); its hold, or its release once the
 // setup has ended, gives nothing, never Zoom & Pan or a new setup.
 void ApplicationController::scopeAutoKeys(const KeyEvents &events, uint32_t now) {
+    // CVBS owns acquisition and field selection. Ignore the entire AUTO stroke,
+    // including long press, without resetting a held picture or changing setup.
+    if (plot::isCvbs(view_.waveform().options().mode)) {
+        autoKey_.cancel();
+        return;
+    }
     using Action = ScopeAutoKey::Action;
     const auto action = autoKey_.events(events, now, scopeScreen(), autoBusy());
     if (action == Action::None) return;
@@ -508,6 +563,10 @@ void ApplicationController::scopeAutoKeys(const KeyEvents &events, uint32_t now)
 }
 int ApplicationController::scopeAutoCountdown(uint32_t now, bool powerHeld) {
     if (powerHeld || !scopeScreen()) autoKey_.cancel(); // REL takes the stroke; a panel or another screen ends it.
+    if (plot::isCvbs(view_.waveform().options().mode)) {
+        autoKey_.cancel();
+        return -1;
+    }
     return autoBusy() ? -1 : autoKey_.percent(now); // During Auto Setup a hold does nothing.
 }
 const char *ApplicationController::scopeAutoHint() const {

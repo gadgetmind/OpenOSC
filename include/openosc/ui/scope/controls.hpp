@@ -73,6 +73,7 @@ public:
         EyeMask,
         EyeFrame,
         EyeHistory,
+        CvbsSource,
         Section,
         Count
     };
@@ -80,7 +81,7 @@ public:
     // Display's pages (GitHub #201 menu map), then Measurements > Frequency counter, then the eye diagram. Channel holds the
     // view and the per-channel rows a host reaches (DISP:CONT); the keys edit those in Display's first
     // row and in the Channel menu, so no list opens it.
-    enum class Group { Channel, Trace, Grid, Math, Zoom, Fft, Cursors, History, Counter, Eye, Count };
+    enum class Group { Channel, Trace, Grid, Math, Zoom, Fft, Cursors, History, Counter, Eye, Cvbs, Count };
     Group group = Group::Trace;
     bool listing = true; // Display's own list (DisplayProperties); false: the group's own rows.
     // The rows of the group (Section past the last).

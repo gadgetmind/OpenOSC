@@ -1,9 +1,11 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/gd32h737/hot_code.h"
 #include "openosc/acquisition/trigger_gate.hpp"
 #include "openosc/acquisition/record_depths.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/interrupts.hpp"
 #include "openosc/platform/critical_section.hpp"
+#include "openosc/ui/scope/cvbs_flow_trace.hpp"
 #include <algorithm>
 
 namespace openosc::scope {
@@ -37,7 +39,7 @@ constexpr IRQn_Type DeadlineIrq = TIM8_TRG_COM_TIM14_IRQn;
 // stale edge at arming; its pending bit, left set by the edge, is cleared with the rest once the
 // capture is stopped.
 bool TriggerGate::prepare(const TriggerSettings &settings,Rational rate,uint32_t samples,uint32_t settleMs,
-                          uint32_t preSlack,uint32_t postSlack) {
+                          uint32_t preSlack,uint32_t postSlack,bool videoSync) {
     if (!settings.valid() || samples<RecordDepth::Minimum || samples>RecordDepth::Maximum ||
         preSlack>samples || postSlack>samples ||
         phase_!=Phase::Idle || lease_.valid()) return false;
@@ -49,6 +51,12 @@ bool TriggerGate::prepare(const TriggerSettings &settings,Rational rate,uint32_t
         !resources_.acquire(PeripheralResources::ScopeTrigger,lease_)) return false;
     preTicks_+=uint64_t(clock_)*(uint64_t(settleMs)+settings.videoSearchMs())/1000;
     settings_=settings;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    videoSync_=videoSync; videoPredicted_=false;
+    videoPhase_=cvbsCaptureSync.phase(); videoWanted_=cvbsCaptureSync.wanted();
+#else
+    (void)videoSync;
+#endif
     line_=settings_.channel==Channel::Ch1 ? 1U<<15 : 1U;
     configureLines();
     prepared_=true;
@@ -144,6 +152,22 @@ OPENOSC_GD32_HOT_CODE("service") void TriggerGate::elapsed() {
         phase_=Phase::Holding; delay(holdTicks_-preTicks_);
     } else if (phase_==Phase::Filling || phase_==Phase::Holding) {
         phase_=Phase::Armed;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+        if (videoSync_) {
+            uint64_t wait=0;
+            const VideoPhaseLock::Stamp stamp{DWT->CYCCNT,Board::milliseconds(),SystemCoreClock};
+            if (!forcePending_ && videoPhase_.next(stamp,videoWanted_,wait)) {
+                videoPredicted_=true; phase_=Phase::VideoWait;
+                delay((wait*clock_+999999999)/1000000000);
+#if OPENOSC_CVBS_FLOW_TRACE
+                plot::cvbs_flow::trace.scheduled({stamp.milliseconds,stamp.cycles},uint32_t(wait),videoPhase_.periodNs(),
+                                                uint8_t(videoWanted_|(videoPhase_.kind()<<2)));
+#endif
+                return;
+            }
+            forcePending_=false; event(false); return; // Bounded seed/relock capture; no comparator wait.
+        }
+#endif
         // A timed video search has already collected the sync history in the ring.
         if (forcePending_ || settings_.videoSearchMs()) { forcePending_=false; event(false); return; } // Forced while filling.
         // The vector first (its NVIC pending cleared, then enabled), then the one SRD write: the
@@ -154,7 +178,11 @@ OPENOSC_GD32_HOT_CODE("service") void TriggerGate::elapsed() {
         LinesController->IMR1=imr_|line_;
         // Auto timeout: one record (an edge a period away is still found), 20 ms to 1 s.
         if (settings_.mode==TriggerMode::Auto) delay(std::clamp<uint64_t>(recordTicks_,clock_/50,clock_));
-    } else if (phase_==Phase::Armed) event(false);
+    }
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    else if (phase_==Phase::VideoWait) { phase_=Phase::Armed; event(false); }
+#endif
+    else if (phase_==Phase::Armed) event(false);
     else if (phase_==Phase::Post) { phase_=Phase::Complete; if (sink_) sink_->freezeRecord(); }
 }
 OPENOSC_GD32_HOT_CODE("service") void TriggerGate::event(bool external) {
@@ -164,6 +192,9 @@ OPENOSC_GD32_HOT_CODE("service") void TriggerGate::event(bool external) {
     // pending Auto timeout cannot run in between; nextSpan() stops that timer and clears its flag.
     sink_->triggerEvent(external);
     phase_=Phase::Post; delay(postTicks_);
+#if OPENOSC_CVBS_FLOW_TRACE
+    if(videoSync_) plot::cvbs_flow::trace.triggered(plot::cvbs_flow::now());
+#endif
     // No more edges: the vector off at the NVIC (no SRD access). The line and its pending bit stay
     // until releaseLines(); a disabled vector never runs for them.
     Interrupts::detach(line_==(1U<<15) ? EXTI15_10_IRQn : EXTI0_IRQn);
@@ -178,6 +209,9 @@ TriggerGate::Force TriggerGate::force() {
     CriticalSection guard; // Against the edge and TIM14 interrupts that move the phase.
     switch (phase_) {
     case Phase::Filling: forcePending_=true; return Force::Forced;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    case Phase::VideoWait: videoPredicted_=false; phase_=Phase::Armed; event(false); return Force::Forced;
+#endif
     case Phase::Holding: phase_=Phase::Armed; [[fallthrough]];
     case Phase::Armed: event(false); return Force::Forced;
     case Phase::Post: case Phase::Complete: return Force::Triggered;

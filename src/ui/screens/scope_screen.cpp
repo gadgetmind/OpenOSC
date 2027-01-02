@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/ui/screens/scope_screen.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/ui/screens/screen_layout.hpp"
@@ -5,6 +6,8 @@
 #include "openosc/ui/scope/display_scale.hpp"
 #include "openosc/ui/scope/view_zoom.hpp"
 #include "openosc/acquisition/readouts.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -168,7 +171,8 @@ void ScopeScreen::cards() {
         plot::Format::quantity(scaleValue.perDivision, scaleValue.unit, value, sizeof value, 3);
         plot::Format::quantity(secondsPerDivision, "s", time, sizeof time, 3);
     }
-    bar.item(0, title, value, *next, true);
+    if (plot::isCvbs(widget.options().mode)) bar.item(0, TextId::CvbsFullScreen, "");
+    else bar.item(0, title, value, *next, true);
     // F2 Position: the channel it moves, with its coupling and probe.
     // A current probe's sensitivity ("100mV/A") does not fit: its unit, the details line keeps the rest.
     const char *compactProbe = selected.probeKind == scope::ProbeKind::Current ? selected.unit()
@@ -176,12 +180,29 @@ void ScopeScreen::cards() {
     if (splitMath) std::snprintf(value, sizeof value, "%s %s", mathCoupling, time);
     else if (mathSelected_) std::snprintf(value, sizeof value, "MATH %s", mathCoupling);
     else std::snprintf(value, sizeof value, "CH%u %s %s", view.number(channel_), plot::DisplayScale::coupling(selected), compactProbe);
-    bar.item(1, TextId::CardPosition, value);
+    if (plot::isCvbs(widget.options().mode)) {
+        const unsigned system = widget.options().cvbsSystem;
+        bar.item(1, TextId::CvbsSystem, system == 0 ? TextRef(TextId::Auto) : TextRef(plot::cvbs_colour::name(plot::cvbs_colour::System(system))));
+    } else bar.item(1, TextId::CardPosition, value);
     static constexpr const char *modes[] = {"AUTO", "NORM", "SNGL"}; // Trigger mode annunciators.
     static constexpr TextId types[] = {TextId::CardTrigger, TextId::TriggerPulseWidth, TextId::TriggerRunt, TextId::CardRiseFall,
                                        TextId::TriggerVideo};
     std::snprintf(value, sizeof value, "CH%u %s", view.number(unsigned(model.triggerChannel())), modes[unsigned(triggerMode_) % 3]);
-    bar.item(2, types[unsigned(triggerType_)], value);
+    if(plot::isCvbs(widget.options().mode)) {
+        const auto mode=plot::cvbs_poc::colourMode();
+        const bool mono=plot::cvbs_poc::isMono(mode);
+        const char *field="";
+#if OPENOSC_CVBS_FIELD_LOCK
+        if (plot::cvbs_poc::isHigh(mode) && !plot::cvbs_poc::signalInfo().progressive) field=plot::cvbs_poc::preferredField()==1 ?
+            (plot::cvbs_poc::fieldFallback() ? "/1?" : "/1") : plot::cvbs_poc::preferredField()==2 ?
+            (plot::cvbs_poc::fieldFallback() ? "/2?" : "/2") : "";
+#endif
+        std::snprintf(value,sizeof value,"%s%s%s",
+                      tr(plot::cvbs_poc::isHigh(mode) ? TextId::VideoQuality : TextId::VideoFast,i18n::Variant::Short),
+                      field,
+                      mono || plot::cvbs_poc::colourActive() ? "" : "*");
+        bar.item(2,mono ? TextId::DensityMono : TextId::Color,value);
+    } else bar.item(2, types[unsigned(triggerType_)], value);
     // F4 says what it does, in the order its key takes (ApplicationController::scopeKeys, §3.1 of the
     // GitHub #201 menu map): Auto Setup cancelled, Zoom & Pan left, the next cursor line, the cursors
     // entered on their first line, else Analyze.
@@ -203,15 +224,16 @@ void ScopeScreen::cards() {
 #else
         bar.item(3, TextId::CardAnalyze, widget.options().mode == plot::Mode::XY ? TextRef("XY")
                  : widget.options().mode == plot::Mode::Waterfall ? TextRef(TextId::ControlsWaterfall)
-                 : widget.options().mode == plot::Mode::Eye ? TextRef(TextId::ControlsEye) : spectrum ? TextRef("FFT")
+                 : widget.options().mode == plot::Mode::Eye ? TextRef(TextId::ControlsEye)
+                 : plot::isCvbs(widget.options().mode) ? TextRef("CVBS") : spectrum ? TextRef("FFT")
                  : widget.options().mode == plot::Mode::SpectrumOverlay ? TextRef("Y-T+FFT") : TextRef(TextId::AnalyzeDisplay));
 #endif
     // Selected, each card takes the colour of what it acts on (issue #21): F1 Scale and F2 Position
     // the selected channel's, F3 Trigger the source channel's, F4 Analyze/Cursor neutral.
     using Tint = ParameterBar::Tint;
     const auto channelTint = [&](unsigned c) { return c > 1 ? Tint::Neutral : view.slot(c) ? Tint::Channel2 : Tint::Channel1; };
-    bar.tint(0, mathSelected_ ? Tint::Math : channelTint(channel_));
-    bar.tint(1, mathSelected_ ? Tint::Math : channelTint(channel_));
+    bar.tint(0, plot::isCvbs(widget.options().mode) ? Tint::Neutral : mathSelected_ ? Tint::Math : channelTint(channel_));
+    bar.tint(1, plot::isCvbs(widget.options().mode) ? Tint::Neutral : mathSelected_ ? Tint::Math : channelTint(channel_));
     bar.tint(2, channelTint(unsigned(model.triggerChannel())));
     bar.tint(3, Tint::Neutral);
     if (!host_.overlayActive()) bar.select(focus_ == plot::Focus::Zoom ? 3U : unsigned(focus_));

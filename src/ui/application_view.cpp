@@ -1,6 +1,7 @@
 #include "openosc/ui/application_view.hpp"
 #include "openosc/ui/components/scope_styles.hpp"
 #include "openosc/acquisition/trigger_level.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
 #include <cstdio>
 #include <cstring>
 #include "openosc/ui/scope/format.hpp"
@@ -33,6 +34,8 @@ void ApplicationView::build(const Theme &theme) {
     if (usbIndicator_) lv_obj_delete(usbIndicator_);
     if (wifiIndicator_) lv_obj_delete(wifiIndicator_);
     if (fps_) lv_obj_delete(fps_);
+    if (cvbsPicture_) lv_obj_delete(cvbsPicture_);
+    cvbsPicture_ = nullptr;
     if (trigger_) lv_obj_delete(trigger_);
     if (edge_) lv_obj_delete(edge_);
     if (channelTag_) lv_obj_delete(channelTag_);
@@ -110,6 +113,22 @@ void ApplicationView::build(const Theme &theme) {
     lv_obj_set_style_text_color(fps_,lv_color_hex(theme.muted),0);
     lv_obj_set_hidden(fps_,true); fpsWanted_ = fpsVisible_ = false;
     battery_.create(screen);
+#if !defined(OPENOSC_LITE)
+    cvbsPicture_ = lv_obj_create(screen);
+    lv_obj_remove_style_all(cvbsPicture_);
+    lv_obj_set_pos(cvbsPicture_, 0, 0);
+    lv_obj_set_size(cvbsPicture_, 320, 240);
+    lv_obj_set_scrollable(cvbsPicture_, false);
+    lv_obj_set_clickable(cvbsPicture_, false);
+    lv_obj_set_style_bg_color(cvbsPicture_, lv_color_hex(0), 0);
+    lv_obj_set_style_bg_opa(cvbsPicture_, LV_OPA_COVER, 0);
+    lv_obj_set_hidden(cvbsPicture_, true);
+    lv_obj_add_event_cb(cvbsPicture_, [](lv_event_t *event) {
+        lv_area_t area;
+        lv_obj_get_coords(static_cast<lv_obj_t *>(lv_event_get_current_target(event)), &area);
+        plot::Painter::cvbsPicture(lv_event_get_layer(event), area);
+    }, LV_EVENT_DRAW_MAIN, nullptr);
+#endif
     host_.statusX(Layout::StatusX);
     statusRight_ = -1;
     // Rebuilt under a menu (a theme, a language): the shell in the new theme with the state pill as
@@ -123,6 +142,7 @@ void ApplicationView::capture(const scope::FrameView &frame, bool held, unsigned
     scope_.update(frame, held, channel, health);
     if (!host_.overlayActive()) overview_.update(host_.waveform().model(), host_.channelView());
     refreshIndicators();
+    if (cvbsPictureOnly()) lv_obj_invalidate(cvbsPicture_);
 }
 void ApplicationView::previewScopeWindow() {
     if (!host_.waveform().previewWindow()) return;
@@ -153,19 +173,62 @@ void ApplicationView::refreshIndicators() {
     using Layout = ui::StatusBarLayout;
     statusRight_ = host_.statusRight();
     const bool scope = overviewShown();
+    const bool cvbs = scope && plot::isCvbs(host_.waveform().options().mode);
     overview_.visible(scope);
-    const bool trigger = scope && trigger_ && edge_ && Layout::trigger(statusRight_);
+    const auto column = cvbs ? Layout::VideoInput : Layout::Trigger;
+    const bool trigger = scope && trigger_ && edge_ && Layout::clear(statusRight_, column);
     if (trigger_) lv_obj_set_hidden(trigger_, !trigger);
-    if (edge_) lv_obj_set_hidden(edge_, !trigger);
-    if (channelTag_) lv_obj_set_hidden(channelTag_, !trigger || channelTagChannel_ == NoTriggerChannel);
+    if (edge_) lv_obj_set_hidden(edge_, !trigger || cvbs);
+    // CVBS spells out the channel alongside the rate in one text label.
+    // Read the displayed record, never the pending request (especially in HOLD).
+    const int tagX = Layout::level(Layout::Trigger).x;
+    if (channelTag_) lv_obj_set_x(channelTag_, tagX);
+    if (trigger_) {
+        lv_obj_set_x(trigger_, cvbs ? column.x : tagX + plot::PlotFrame::TagWidth + 1);
+        const int width = cvbs ? column.width : Layout::LevelWidth - plot::PlotFrame::TagWidth - 1;
+        lv_obj_set_width(trigger_, width);
+        if (cvbs) {
+            const auto &model = host_.waveform().model();
+            const unsigned channel = host_.waveform().options().cvbsChannel;
+            char rate[24] = "--", text[32];
+            if (model.hasFrame() && model.metadata().samplesPerSecond.valid()) {
+                const auto hz = model.metadata().samplesPerSecond.value();
+                plot::Format::quantity(hz, "S/s", rate, sizeof rate, 3);
+            }
+            std::snprintf(text, sizeof text, "CH%u %s", host_.channelView().slot(channel) + 1, rate);
+            if (ui::Elements::textWidth(text, 12) > width)
+                std::snprintf(text, sizeof text, "CH%u", host_.channelView().slot(channel) + 1);
+            if (std::strcmp(lv_label_get_text(trigger_), text)) lv_label_set_text(trigger_, text);
+            refreshTriggerColors(channel);
+        } else if (!std::strncmp(lv_label_get_text(trigger_), "CH", 2))
+            lv_label_set_text(trigger_, ""); // The normal trigger refresh supplies its voltage on exit.
+    }
+    if (channelTag_) lv_obj_set_hidden(channelTag_, cvbs || !trigger || channelTagChannel_ == NoTriggerChannel);
     const bool dense = scope && battery_.text() && wirelessShown();
     if (usbIndicator_) lv_obj_set_hidden(usbIndicator_, !usbConnected_ ||
         (dense && !Layout::clear(statusRight_, Layout::UsbDense2)));
     placeFps();
     placeClock();
+    refreshCvbsPicture();
+}
+void ApplicationView::refreshCvbsPicture() {
+#if !defined(OPENOSC_LITE)
+    if (!cvbsPicture_) return;
+    const bool cvbs = mode_ == MeasurementMode::Oscilloscope && plot::isCvbs(host_.waveform().options().mode);
+    if (!cvbs) cvbsPictureWanted_ = false;
+    plot::cvbs_poc::fullPicture(cvbs && cvbsPictureWanted_);
+    const bool shown = cvbs && !host_.overlayActive() && cvbsPictureWanted_;
+    lv_obj_set_hidden(cvbsPicture_, !shown);
+    if (shown) lv_obj_move_foreground(cvbsPicture_);
+#endif
+}
+void ApplicationView::toggleCvbsPicture() {
+    if (mode_ != MeasurementMode::Oscilloscope || !plot::isCvbs(host_.waveform().options().mode)) return;
+    cvbsPictureWanted_ = !cvbsPictureWanted_;
+    refreshCvbsPicture();
 }
 void ApplicationView::raiseStatusIndicator(lv_obj_t *indicator) {
-    if (previewMenuIndex_ < 0) lv_obj_move_foreground(indicator);
+    if (previewMenuIndex_ < 0 && !cvbsPictureOnly()) lv_obj_move_foreground(indicator);
 }
 // The run profile glyph: enabled in the Scope, left of the battery; beside a text battery USB, GEN and
 // the overview close up. Moved only when the setting, the mode or the battery display changes (never
@@ -304,6 +367,7 @@ void ApplicationView::refreshTriggerColors(unsigned channel) {
     lv_obj_invalidate(channelTag_);
 }
 void ApplicationView::scopeTrigger(const scope::TriggerSettings &trigger, const scope::ChannelMetadata &channel) {
+    if (plot::isCvbs(host_.waveform().options().mode)) return;
     const auto threshold = trigger.comparatorLevel();
     char level[24];
     if (!channel.calibrated || !channel.probeDenominator ||
@@ -404,6 +468,7 @@ void ApplicationView::measurement(const ApplicationState &state) {
 void ApplicationView::bodePlot(const ui::BodeViewData &data) {
     dismissAdjustment();
     host_.overlay(true);
+    refreshCvbsPicture();
     menuUptime_ = nullptr;
     restoreMenuOrder();
     lv_obj_set_hidden(menu_, true);
@@ -485,6 +550,7 @@ void ApplicationView::channelView(const plot::ChannelView &view) {
     scope_.channelView(view);
     if (channelTag_) lv_obj_invalidate(channelTag_); // Its digit, even when both channels share a colour.
     refreshTriggerColors(channelTagChannel_);
+    if (plot::isCvbs(host_.waveform().options().mode)) refreshIndicators();
     if (!host_.overlayActive()) overview_.update(host_.waveform().model(), view);
 }
 void ApplicationView::tooltips(uint8_t hidden) {

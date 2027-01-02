@@ -16,6 +16,7 @@ extern uint64_t _sigd32_text_service, _sgd32_text_service, _egd32_text_service;
 extern uint64_t _sdecode_workspace, _edecode_workspace, _susb_trace, _eusb_trace;
 extern uint64_t _sscope_glow, _escope_glow;
 extern uint64_t _sbode, _ebode, _sscpi_measure, _escpi_measure, _sdmm_log, _edmm_log;
+extern uint64_t _scvbs_trace, _ecvbs_trace;
 #endif
 void Reset_Handler();
 void Bootstrap_Fault();
@@ -115,6 +116,7 @@ void Reset_Handler() {
     for (auto* p = &_sbode; p < &_ebode; ++p) *p = 0;
     for (auto* p = &_sscpi_measure; p < &_escpi_measure; ++p) *p = 0;
     for (auto* p = &_sdmm_log; p < &_edmm_log; ++p) *p = 0;
+    for (auto* p = &_scvbs_trace; p < &_ecvbs_trace; ++p) *p = 0;
     __DSB();
 #endif
     for (unsigned i = 0; i < 256; ++i)

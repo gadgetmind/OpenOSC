@@ -1,7 +1,9 @@
 #pragma once
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/acquisition/analysis.hpp"
 #include "openosc/acquisition/trigger_delay_plan.hpp"
 #include "openosc/platform/resources.hpp"
+#include "openosc/acquisition/cvbs_capture_sync.hpp"
 
 namespace openosc::scope {
 class TriggerSink {
@@ -23,7 +25,7 @@ public:
     // Leave space around the comparator event for the edge the record is cut at.
     // A retry can extend the post-trigger history without delaying arming.
     bool prepare(const TriggerSettings &settings,Rational rate,uint32_t samples,uint32_t settleMs=0,
-                 uint32_t preSlack=0,uint32_t postSlack=0);
+                 uint32_t preSlack=0,uint32_t postSlack=0,bool videoSync=false);
     // `holdNs` from now is the earliest a comparator edge is taken (TriggerHoldoff). What outlasts the
     // prefill is waited for with the capture running, so the pre-trigger part is there at its end. A
     // timed video search starts at that end as well: its event comes a whole search later.
@@ -53,8 +55,15 @@ public:
     static void exti0();
     static void exti15();
     static void timer();
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    bool videoPredicted() const { return videoPredicted_; }
+#endif
 private:
-    enum class Phase { Idle,Filling,Holding,Armed,Post,Complete };
+    enum class Phase { Idle,Filling,Holding,Armed,Post,Complete
+#if OPENOSC_CVBS_CAPTURE_SYNC
+        ,VideoWait
+#endif
+    };
     void edge(uint32_t line);
     void elapsed();
     void delay(uint64_t ticks);
@@ -74,5 +83,10 @@ private:
     bool prepared_=false;  // prepare() succeeded and neither begin() nor stop() followed.
     volatile uint32_t deadline_=0;
     volatile bool deadlineValid_=false,forcePending_=false;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    VideoPhaseLock videoPhase_;
+    uint8_t videoWanted_=0;
+    bool videoSync_=false,videoPredicted_=false;
+#endif
 };
 } // namespace openosc::scope

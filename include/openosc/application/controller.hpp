@@ -47,6 +47,7 @@
 #include "openosc/application/readout_scheduler.hpp"
 #include "openosc/application/trace_pacing.hpp"
 #include "openosc/application/run_mode_switch.hpp"
+#include "openosc/application/cvbs_memory.hpp"
 #include "openosc/application/scope_auto_key.hpp"
 #include "openosc/ui/editors/measurement_editor.hpp"
 #include "openosc/ui/editors/generator_editor.hpp"
@@ -325,6 +326,8 @@ private:
     bool applyEdited(ScopeRequest request, uint32_t now, LevelIntent intent = LevelIntent::Follow);
     bool applyFound(const ScopeRequest &request, uint32_t now); // AUTO's result: its level is set (LevelIntent::Set).
     bool changePlotMode(plot::Options &options, plot::Mode before, uint32_t now);
+    CvbsMemory cvbsMemory_;
+    void serviceCvbsMemory(uint32_t now);
     bool channelShown(unsigned channel);
     bool mathInputsShown(); // MATH's inputs on screen (both, or the one-input operations' own).
     // Moves the scale/position selection off a channel that is not shown; true when it moved.
@@ -467,6 +470,8 @@ private:
     void dataKeys(uint32_t keys, uint32_t now, bool fine, uint32_t repeated);
     void displayData(uint32_t now);
     void plotKeys(uint32_t keys, uint32_t now, bool fine);
+    bool askCvbsSetup(unsigned row);
+    void cvbsSetupKeys(uint32_t keys, uint32_t now);
     void scopeKeys(uint32_t keys, uint32_t now, bool fine, uint32_t repeated);
     void meterKeys(uint32_t keys, uint32_t now);
 #if !defined(OPENOSC_LITE)
@@ -777,7 +782,7 @@ private:
     bool restoreAuto();
     void serviceInstruments(uint32_t now);
     void queuePlotSave(uint32_t now);
-    enum class Panel { None, Display, Trigger, Frequency, Meter, MeterAppearance, MeterHold, MeterQc, QcStatistics, MeterVoltageWarning, MeterCurrentLoop, MeterLog, Sessions, QcFiles, MeterLayout, ScopeLayout, ScopeColors, Analyze, Decoder, Channel, Acquisition, Measurements, Generator, GeneratorLayout, AwgFiles, Confirmation, Images, Captures, Zero, InterleaveMatch, GainMatch, Bode, Companion, Recorder, Clone, Themes, Plugins };
+    enum class Panel { None, CvbsSetup, Display, Trigger, Frequency, Meter, MeterAppearance, MeterHold, MeterQc, QcStatistics, MeterVoltageWarning, MeterCurrentLoop, MeterLog, Sessions, QcFiles, MeterLayout, ScopeLayout, ScopeColors, Analyze, Decoder, Channel, Acquisition, Measurements, Generator, GeneratorLayout, AwgFiles, Confirmation, Images, Captures, Zero, InterleaveMatch, GainMatch, Bode, Companion, Recorder, Clone, Themes, Plugins };
     Panel panel_ = Panel::None;
     // Menus over SCPI (GitHub #333, remote/menus.cpp): a host reads a menu's row by its token and sets it
     // through the panel's own list and apply path (MenuRows), and runs Analyze's and the Bode panel's
@@ -1039,6 +1044,7 @@ private:
     static constexpr uint32_t UnusedMs = 10000; // No key this long: the block cache may flush (BlockDevice::service).
     uint32_t hiddenAt_ = 0xffff0000U;
     uint32_t fpsAt_ = 0, fpsFlushes_ = 0, fps_ = 0;
+    bool fpsCvbs_ = false;
     double counterRate_ = -1; bool counterStale_ = true; // The top bar's counter as last drawn.
     // The run profile as the top bar's glyph last read it: ClockControl::activeMode() again only when
     // ClockControl::changes() moved (a change, its rollback or fallback, Remote), never each pass.

@@ -59,7 +59,10 @@ bool legacyTriggerPosition(JsonObjectConst object) {
 } // namespace
 bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
     auto o = output;
+    bool triggerLinesOnFocus=false;
 #if !defined(OPENOSC_LITE)
+    uint8_t cvbsSystem=0;
+    uint8_t cvbsChannel=0; // Older themes default to CH1.
     o.spectrum.fullRate = false; // An older plot without fft.full_rate uses whole-record decimation.
     o.spectrum.averages = 1;     // GitHub #335: written only when on; a plot without it has FFT averages Off.
     o.spectrum.thd = false;
@@ -81,14 +84,18 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
 #endif
     static constexpr const char *grids[] = {"full", "major", "axes", "none"};
     static constexpr const char *reductions[]={"peak","mean","auto"}, *interpolations[]={"linear","sinc","spline"};
-    if (!choice(object, "mode", o.mode, modes) || !choice(object, "style", o.style, styles) ||
+    if (
+#if !defined(OPENOSC_LITE)
+        !integer(object,"cvbs_system",cvbsSystem) || cvbsSystem >= plot::cvbs_colour::SystemCount || !integer(object, "cvbs_channel", cvbsChannel) || cvbsChannel > 1 ||
+#endif
+        !choice(object, "mode", o.mode, modes) || !choice(object, "style", o.style, styles) ||
         !choice(object, "grid", o.grid, grids) || !choice(object, "math", o.math, MathNames) ||
         !choice(object,"reduction",o.reduction,reductions) || !choice(object,"interpolation",o.interpolation,interpolations) ||
         !integer(object, "zoom", o.zoom) || !integer(object, "zoom_out", o.zoomOut) || !pan(object, o.panPpb) ||
         !choice(object, "delay_label", o.delayLabel, DelayLabels) || !legacyTriggerPosition(object) ||
         !integer(object, "persistence_ms", o.persistenceMs) || !integer(object, "averaging", o.averaging) ||
         !flag(object, "lock_trigger", o.lockTrigger) || !flag(object, "show_trigger", o.showTrigger) ||
-        !flag(object, "trigger_lines_on_focus", o.triggerLinesOnFocus) ||
+        !flag(object, "trigger_lines_on_focus", triggerLinesOnFocus) ||
 #if defined(OPENOSC_LITE)
         !flag(object, "show_zero", o.showZero) ||
 #else
@@ -99,6 +106,14 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
         !flag(object, "show_generator_details", o.showGeneratorDetails) ||
         !flag(object, "square_grid", o.squareGrid))
         return false;
+    // As with fft.scale_exact, refine only the compatible fallback. An older
+    // editor may have selected another view while leaving mode_exact behind.
+#if !defined(OPENOSC_LITE)
+    if (o.mode == plot::Mode::Time && object.containsKey("mode_exact")) {
+        if (!object["mode_exact"].is<const char *>()) return false;
+        if (std::strcmp(object["mode_exact"].as<const char *>(), "cvbs") == 0) o.mode = plot::Mode::Cvbs;
+    }
+#endif
     o.mathView = {};
     if (object.containsKey("math_view")) {
         if (!object["math_view"].is<JsonObjectConst>()) return false;
@@ -211,6 +226,11 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
             !integer(input, "b_x", c.xB) || !integer(input, "a_y", c.yA) || !integer(input, "b_y", c.yB))
             return false;
     }
+#if !defined(OPENOSC_LITE)
+    o.cvbsChannel=cvbsChannel;
+    o.cvbsSystem=cvbsSystem;
+#endif
+    o.triggerLinesOnFocus=triggerLinesOnFocus;
     if (!o.valid())
         return false;
     output = o;

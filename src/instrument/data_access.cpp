@@ -1,9 +1,11 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/instrument/data_access.hpp"
 #include "openosc/calibration/record.hpp"
 #include "openosc/acquisition/sample_plan.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/usb_trace.hpp"
 #include "openosc/platform/interrupts.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
 #include <algorithm>
 #include <type_traits>
 
@@ -247,7 +249,14 @@ bool DataAccess::generatorLoadsBus() const {
     return generator_.loadsBus() || busAnnounced_;
 }
 bool DataAccess::findTrigger(const scope::FrameView &frame,uint32_t &index) {
+    plot::cvbs_profile::TriggerProbe timer(frame.metadata().sequence);
     if (frame.metadata().rolling) return false;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    // Acquisition policy applies to every CVBS reader, including the previous
+    // slot after the next DMA has replaced the phase anchor. owns() is only a
+    // phase-observation identity check, not permission to search ordinary edges.
+    if (cvbsAcquisition()) return false;
+#endif
     if (frame.metadata().triggered) { index=frame.metadata().triggerIndex; return true; }
     return triggerCache_.find(frame,triggerForFrame(frame.metadata()),index);
 }
@@ -272,7 +281,13 @@ bool DataAccess::acquireScope(scope::FrameLease &lease, bool consume) {
     scope::TriggerEdge edge = metadata.triggerEdge.known ? metadata.triggerEdge : triggerForFrame(metadata).tag();
     if (!scopeHeld_ || !heldTrigger_.recall(sequence, found, trigger, &edge)) {
         found = findTrigger(lease.view(), trigger);
-        if (scopeHeld_) heldTrigger_.remember(sequence, found, trigger, edge);
+        bool remember=scopeHeld_;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+        // A CVBS bypass is not a failed waveform search. A later held Y-T view
+        // may still locate its ordinary edge on this same immutable record.
+        if (cvbsAcquisition()) remember=false;
+#endif
+        if (remember) heldTrigger_.remember(sequence, found, trigger, edge);
     }
     lease.annotateTrigger(found, trigger, edge);
     if (!scopeHeld_ && !triggerAccepts(lease.view().metadata(), found)) {

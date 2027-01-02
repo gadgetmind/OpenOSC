@@ -1,6 +1,11 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/ui/scope/model.hpp"
 #include "openosc/ui/scope/display_scale.hpp"
 #include "openosc/ui/scope/trigger_phase.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
+#include "openosc/ui/scope/cvbs_picture_counter.hpp"
+#include "openosc/ui/scope/cvbs_field_lock.hpp"
+#include <new>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -71,6 +76,14 @@ bool Model::configure(const Options &options) {
          (options_.style == Style::Points) != (options.style == Style::Points)))
         clearHistory(); // Interpolated columns and isolated samples cannot share peaks or averages.
 #else
+    if (options_.mode != options.mode && isCvbs(options.mode)) {
+        spectrum_.beginVideo();
+        cvbs_poc::reset();
+    }
+    if (isCvbs(options.mode)) {
+        cvbs_poc::source(scope::Channel(options.cvbsChannel));
+        cvbs_poc::system(cvbs_colour::System(options.cvbsSystem));
+    }
     // The waterfall's rows follow its own settings alone: a trace's scale, the held time/div or the
     // persistence leave them (GitHub #571). Another view clears them with the trails.
     if (options_.mode == Mode::Waterfall && options.mode == Mode::Waterfall) {
@@ -155,7 +168,9 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     const auto &m = frame.metadata();
     const bool fresh = !valid_ || m.sequence != metadata_.sequence || m.timestampUs != metadata_.timestampUs;
     // The record's context (what its samples mean); reset adds the plot geometry, which the FFT does not use.
-    bool context = m.samples != metadata_.samples || m.ring != metadata_.ring ||
+    // A DMA freeze can vary a deep record by a few points. CVBS owns a decoded
+    // picture, not a sample-indexed trace; retain it across those size changes.
+    bool context = (!isCvbs(options_.mode) && (m.samples != metadata_.samples || m.ring != metadata_.ring)) ||
                  m.timebaseNs != metadata_.timebaseNs || m.rolling!=metadata_.rolling ||
                  m.interleaveOffset != metadata_.interleaveOffset || m.interleaveMatch != metadata_.interleaveMatch ||
                  m.samplesPerSecond.numerator != metadata_.samplesPerSecond.numerator ||
@@ -208,9 +223,9 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
         (options_.spectrum.fullRate && (m.triggered != metadata_.triggered || m.triggerIndex != metadata_.triggerIndex));
 #endif
 #if defined(OPENOSC_LITE)
-    if (!fresh && !dirty_ && !reset && !alignment)
+    if (!fresh && !needsFrame() && !reset && !alignment)
 #else
-    if (!fresh && !dirty_ && !reset && !alignment && !waterfallContext && !fftMarkerChanged)
+    if (!fresh && !needsFrame() && !reset && !alignment && !waterfallContext && !fftMarkerChanged)
 #endif
         return true;
     if (!fresh && alignment)
@@ -230,6 +245,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
         else if (reset) waterfall().redraw();
     } else if (reset) {
         clearHistory();
+        if (isCvbs(options_.mode)) cvbs_poc::reset();
         reference_ = false;
     } else if (fresh && m.rolling) // Each Roll snapshot moves the samples under the columns: no frame average.
 #endif
@@ -261,7 +277,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     spectrumDirty_ = spectrumDirty_ || spectrumInput;
 #endif
     storage_.persistence.resize(width,height); // Before any projection: a new size clears the waterfall too.
-    storage_.persistence.advance(now, options_.persistenceMs);
+    if (!isCvbs(options_.mode)) storage_.persistence.advance(now, options_.persistenceMs);
     if (fresh && held_) prepareSingle(); // A record taken while held (Single) has no stream behind it.
 #if defined(OPENOSC_LITE)
     const bool success = options_.mode == Mode::XY ? projectXY(frame) : projectTime(frame, fresh, now, cache);
@@ -269,6 +285,21 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     bool success = true;
     if (options_.mode == Mode::XY) success = projectXY(frame);
     else if (options_.mode == Mode::Eye) success = projectEye(frame, fresh, now);
+    else if (isCvbs(options_.mode)) {
+        cvbs_poc::source(scope::Channel(options_.cvbsChannel));
+        cvbs_poc::system(cvbs_colour::System(options_.cvbsSystem));
+        bool heldDeferred=false;
+#if OPENOSC_CVBS_FIELD_LOCK
+        heldDeferred=held_ && cvbs_poc::fieldDeferred();
+#endif
+        if (fresh || !cvbs_poc::valid() || heldDeferred) {
+            if (cvbs_poc::decode(frame, storage_.persistence.bytes(), storage_.persistence.byteCount(), &spectrum_.videoLine, &spectrum_.videoMix,!held_,&spectrum_.videoArea,&spectrum_.videoSync))
+                cvbsPictures.decoded(m.sequence, m.timestampUs);
+            // Failure is a result too. HOLD must not scan/redraw this record on
+            // every UI refresh; a later reset or settings change permits retry.
+            cvbsRevision_=cvbs_poc::revision();
+        }
+    }
     else if (storage_.persistence.phosphor()) success = projectPhosphor(frame, fresh, now, cache);
     else if (!options_.spectrumOnly()) success = projectTime(frame, fresh, now, cache);
     if (options_.showsSpectrum())
@@ -285,7 +316,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     // Fresh records only: a repaint or a held view never counts again (GitHub #85). The eye diagram's
     // counts fill the persistence bitmap: a Y-T trail kept in the settings must not draw into them.
     if ((options_.persistenceMs || storage_.persistence.accumulates()) && fresh &&
-        !options_.spectrumOnly() && options_.mode != Mode::Eye) accumulate(now);
+        !options_.spectrumOnly() && options_.mode != Mode::Eye && !isCvbs(options_.mode)) accumulate(now);
 #endif
     if (fresh) ++statistics_.frames;
     dirty_ = false;
@@ -320,6 +351,7 @@ bool Model::agePersistence(uint32_t now) {
 #else
     if (storage_.persistence.borrowed()) return false;
     if (options_.mode == Mode::Eye) return !held_ && eye().age(now, options_.eye().history);
+    if (isCvbs(options_.mode)) return false;
     auto &p = storage_.persistence;
     bool changed = p.advance(now, options_.persistenceMs);
     if (!held_) {
@@ -337,6 +369,9 @@ void Model::prepareSingle() {
     for (unsigned c = 0; c < 2; ++c) storage_.persistence.clearPhosphor(c);
 }
 void Model::hold(bool held, uint32_t now) {
+#if OPENOSC_CVBS_FIELD_LOCK
+    if (held && !held_ && isCvbs(options_.mode) && cvbs_poc::fieldDeferred()) dirty_=true;
+#endif
     if (held && !held_) heldAt_ = now;
     if (!held && held_) {
         auto &plane = storage_.persistence;

@@ -13,7 +13,11 @@ void PlotJson::encode(JsonObject root, const plot::Options &o) {
     static_assert(sizeof modes / sizeof *modes == unsigned(plot::Mode::Eye) + 1, "Every view has its name");
 #endif
     static constexpr const char *grids[] = {"full", "major", "axes", "none"};
-    root["mode"] = modes[unsigned(o.mode)];
+    // Older firmware reads Y-T; mode_exact restores CVBS without invalidating its theme.
+    root["mode"] = modes[unsigned(plot::isCvbs(o.mode) ? plot::Mode::Time : o.mode)];
+    if (plot::isCvbs(o.mode)) root["mode_exact"] = "cvbs";
+    if (o.cvbsChannel) root["cvbs_channel"] = o.cvbsChannel;
+    if (o.cvbsSystem) root["cvbs_system"] = o.cvbsSystem;
     root["style"] = styles[unsigned(o.style)];
     root["grid"] = grids[unsigned(o.grid)];
     root["math"] = MathNames[unsigned(o.math)];

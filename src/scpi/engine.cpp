@@ -311,7 +311,12 @@ void Engine::dispatch(const Command &c) {
 #if !defined(OPENOSC_LITE)
     if (pluginCommand(c)) return;
 #endif
-    const bool queryArgument = Header::matches(c.header, "WAVeform:MEASure") || Header::matches(c.header, "WAVeform:ENVelope") ||
+    const bool queryArgument =
+#if OPENOSC_CVBS_FLOW_TRACE
+                               Header::matches(c.header, "SYSTem:CVBS:TEVent") ||
+                               Header::matches(c.header, "SYSTem:CVBS:TCOunt") ||
+#endif
+                               Header::matches(c.header, "WAVeform:MEASure") || Header::matches(c.header, "WAVeform:ENVelope") ||
 #if defined(OPENOSC_LITE)
                                Header::matches(c.header, "WAVeform:VIEW") ||
 #else

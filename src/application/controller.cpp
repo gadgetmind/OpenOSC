@@ -20,6 +20,8 @@
 #include "openosc/ui/scope/column_cache.hpp"
 #include "openosc/platform/power.hpp"
 #include "openosc/platform/clocks.hpp"
+#include "openosc/acquisition/cvbs_setup.hpp"
+#include "openosc/acquisition/adc_timing_test.hpp"
 #include "openosc/application/scpi_backend.hpp"
 #include "openosc/application/power_hold.hpp"
 #include "openosc/usb/instrument_usb.hpp"
@@ -156,6 +158,12 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         else themes_.reload();
         Watchdog::progress();
         buildView();
+        // A saved CVBS view resumes without visiting Enable/Apply. Restore its
+        // session-only ADC recommendation once, from the clock actually running.
+        // Do not reapply acquisition settings, or repeat on later view rebuilds
+        // and clock changes. Capture latches this only after DMA quiesce.
+        if (state_.mode == MeasurementMode::Oscilloscope && plot::isCvbs(view_.waveform().options().mode))
+            scope::recommendCvbsAdcClock(CvbsAcquisition::forRunMode(ClockControl::activeMode()).invertedAdc);
         view_.measurement(state_);
         applyBrightness();
         bootNotice(applied);
@@ -233,6 +241,7 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
 #endif
 #if !defined(OPENOSC_LITE)
         serviceBode(now);
+        serviceCvbsMemory(now);
 #endif
         pauseHiddenCapture(now, usb.enumerating(now));
         serviceImages(now);
@@ -488,6 +497,7 @@ void ApplicationController::onKeys(const KeyEvents& events, uint32_t now) {
         if (events.longPress & Keypad::Menu) setRemote(false, tr(TextId::MsgUsbRemoteOff));
         return;
     }
+    if (panel_ == Panel::CvbsSetup) { cvbsSetupKeys(keys,now); return; }
     if (panel_ == Panel::Confirmation) { confirmationKeys(keys,now); return; }
     if (panel_ == Panel::Images) {
         if (events.longPress&Keypad::Menu) { closeImages(); openSettings(); }

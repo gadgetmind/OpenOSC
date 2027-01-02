@@ -1,4 +1,5 @@
 #pragma once
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/acquisition/frontend.hpp"
 #include "openosc/acquisition/mailbox.hpp"
 #include "openosc/acquisition/arena.hpp"
@@ -39,7 +40,7 @@ public:
     // Captures into `buffer` until stop(); the caller owns that memory for the whole capture.
     // False means nothing was written to `buffer`: every refusal precedes the first DMA transfer.
     bool start(FrameMetadata metadata, const FrontendSettings &settings,const CaptureBuffer &buffer,bool rolling=false,
-               int16_t triggerLevel=0,const TriggerSettings *trigger=nullptr);
+               int16_t triggerLevel=0,const TriggerSettings *trigger=nullptr,bool videoSync=false);
     // Fast triggered captures start gradually from now on (SoftStart), or at once again.
     void softStart(bool on) { soft_ = on; }
     uint64_t rollingAvailable() const;
@@ -55,6 +56,9 @@ public:
     bool awaitingTrigger() const { return gateRunning() && gate_.armed(); }
     // The same record before that, its pre-trigger part filled: the trigger's holdoff is still running.
     bool holdingOff() const { return gateRunning() && gate_.holding(); }
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    bool cvbsControlled() const { return videoSync_; }
+#endif
     // Holdoff (TriggerSettings::holdoffUs) runs from the last record published on a trigger, over
     // stops and restarts of the same acquisition. A new one (RUN, other settings) starts without it.
     void restartHoldoff() { holdoff_.restart(); }
@@ -125,6 +129,9 @@ private:
     volatile uint64_t cycles_[4]{};
     DmaCycleGuard cycleGuard_;
     bool rolling_=false,gated_=false;
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    bool videoSync_=false;
+#endif
     bool soft_=false; // softStart().
     volatile bool frozen_=false;
     bool forced_=false; // This capture's gate event was forced (force()).

@@ -40,15 +40,20 @@ constexpr uint8_t rows[][9] = {
     {Controls::EyeChannel, Controls::EyeClockSource, Controls::EyeBitRate, Controls::EyeThreshold, Controls::EyeWindow,
      Controls::EyeMask, Controls::EyeFrame, Controls::EyeHistory, Controls::Clear}
 #endif
+#if defined(OPENOSC_LITE)
+    ,{} // CVBS
+#else
+    ,{Controls::View, Controls::CvbsSource}
+#endif
 };
 #if defined(OPENOSC_LITE)
-constexpr unsigned counts[] = {6, 5, 4, 2, 5, 0, 8, 2, 6, 0};
+constexpr unsigned counts[] = {6, 5, 4, 2, 5, 0, 8, 2, 6, 0, 0};
 #else
-constexpr unsigned counts[] = {6, 6, 4, 5, 5, 7, 8, 4, 6, 9}; // MATH: its rows by operation (mathRows).
+constexpr unsigned counts[] = {6, 6, 4, 5, 5, 7, 8, 4, 6, 9, 2}; // MATH: its rows by operation (mathRows).
 #endif
 constexpr TextId names[] = {TextId::ControlsView, TextId::ControlsTrace, TextId::ControlsGrid, TextId::Count, TextId::ScopeZoomAndPan,
                             TextId::AnalyzeSpectrumSettings, TextId::ShortcutCursorSettings, TextId::ControlsHistory, TextId::ControlsCounter,
-                            TextId::EyeSettings};
+                            TextId::EyeSettings, TextId::CvbsSettings};
 static_assert(sizeof counts / sizeof *counts == unsigned(Controls::Group::Count) && sizeof names / sizeof *names == unsigned(Controls::Group::Count));
 }
 TextId Controls::groupId(unsigned g) { return g < unsigned(Group::Count) ? names[g] : TextId::Count; }

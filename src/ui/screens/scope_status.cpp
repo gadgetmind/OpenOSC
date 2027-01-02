@@ -6,6 +6,7 @@ void ScopeScreen::status(DataStatus health, bool held) {
     const bool newFrame = newFrame_;
     newFrame_ = false;
     const auto &model = host_.waveform().model();
+    const bool cvbs = plot::isCvbs(host_.waveform().options().mode);
     const auto &m = model.metadata();
     // RAW: a frame of an uncalibrated channel. No frame says nothing either way: a view rebuilt under a menu
     // (Settings > Theme shows each theme at once) has none until the Scope is back, and is no RAW.
@@ -15,8 +16,9 @@ void ScopeScreen::status(DataStatus health, bool held) {
     // language; the other states and the errors are localized. Their colour follows the state.
     StatusTone tone = held ? StatusTone::Alert : StatusTone::Good;
     TextRef text = held ? calibrated ? "STOP" : "STOP RAW" : calibrated ? "RUN" : "RUN RAW";
-    if (!held && model.hasFrame() && m.rolling) text=calibrated ? "ROLL" : "ROLL RAW";
-    else if (!held && model.hasFrame() && triggerMode_ == scope::TriggerMode::Auto) {
+    if (cvbs) trigd_ = false; // CVBS owns acquisition; ordinary trigger state is not its run state.
+    if (!cvbs && !held && model.hasFrame() && m.rolling) text=calibrated ? "ROLL" : "ROLL RAW";
+    else if (!cvbs && !held && model.hasFrame() && triggerMode_ == scope::TriggerMode::Auto) {
         // Auto: TRIG'D from a triggered frame until TrigdHoldMs without one, then AUTO (forced sweeps).
         // Only a new frame stamps it: a redraw for another reason (trigger mode, WAIT, AUTO SETUP)
         // must not keep an old triggered frame's TRIG'D alive.
@@ -27,12 +29,12 @@ void ScopeScreen::status(DataStatus health, bool held) {
         else if (trigd_ && now - trigdAt_ >= TrigdHoldMs) trigd_ = false;
         if (trigd_) text = calibrated ? "TRIG'D" : "TRIG'D RAW";
         else { text = calibrated ? "AUTO" : "AUTO RAW"; tone = StatusTone::Warning; }
-    } else if (!held && model.hasFrame() && triggerMode_ == scope::TriggerMode::Normal && m.triggered)
+    } else if (!cvbs && !held && model.hasFrame() && triggerMode_ == scope::TriggerMode::Normal && m.triggered)
         text = calibrated ? "TRIG'D" : "TRIG'D RAW"; // Armed with none: WAIT below.
     if (model.hasFrame()) framed_ = {true, held, triggerMode_, text, tone};
-    else if (framed_.known && framed_.held == held && framed_.mode == triggerMode_) { text = framed_.text; tone = framed_.tone; }
-    if (waiting_) { text = triggerMode_ == scope::TriggerMode::Single ? "SGL WAIT" : "WAIT"; tone = StatusTone::Warning; }
-    if (held && triggerMode_ == scope::TriggerMode::Single && m.triggered) { text = "SINGLE"; tone = StatusTone::Alert; }
+    else if (!cvbs && framed_.known && framed_.held == held && framed_.mode == triggerMode_) { text = framed_.text; tone = framed_.tone; }
+    if (!cvbs && waiting_) { text = triggerMode_ == scope::TriggerMode::Single ? "SGL WAIT" : "WAIT"; tone = StatusTone::Warning; }
+    if (!cvbs && held && triggerMode_ == scope::TriggerMode::Single && m.triggered) { text = "SINGLE"; tone = StatusTone::Alert; }
     switch (health) {
     case DataStatus::NoData: text = TextId::StatusWaitingForData; tone = StatusTone::Warning; break;
     case DataStatus::Timeout: text = TextId::StatusCaptureTimeout; tone = StatusTone::Alert; break;

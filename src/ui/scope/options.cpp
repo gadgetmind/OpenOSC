@@ -10,7 +10,7 @@ bool Options::valid() const {
 #if defined(OPENOSC_LITE)
     if (mode > Mode::XY || math > Math::Divide || glow || unsigned(style) > 2 || unsigned(grid) > 3 || !counter.valid() ||
 #else
-    if (unsigned(mode) > unsigned(Mode::Eye) || !eyeValid() || unsigned(style) > 2 || unsigned(grid) > 3 ||
+    if (unsigned(mode) > unsigned(Mode::Cvbs) || !eyeValid() || cvbsChannel > 1 || cvbsSystem >= cvbs_colour::SystemCount || unsigned(style) > 2 || unsigned(grid) > 3 ||
         math >= Math::Count || mathInput > 1 || mathCutoff() >= MathFilter::CutoffCount || mathPoints() >= MathFilter::PointsCount ||
         !spectrum.valid() || !counter.valid() ||
 #endif

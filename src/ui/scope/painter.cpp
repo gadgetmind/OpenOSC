@@ -49,6 +49,7 @@ void Painter::draw() {
 #else
         else if (mode == Mode::Waterfall) waterfall();
         else if (mode == Mode::Eye) eye();
+        else if (isCvbs(mode)) cvbs();
         else if (spectrumOnly) spectrum();
         else traces();
 #endif
@@ -62,7 +63,7 @@ void Painter::draw() {
 #if defined(OPENOSC_LITE)
     if (ready) {
 #else
-    if (ready && !spectrumOnly && mode != Mode::Eye) { // The eye has its own marks (eye_drawing.cpp).
+    if (ready && !spectrumOnly && mode != Mode::Eye && !isCvbs(mode)) { // The eye has its own marks (eye_drawing.cpp).
 #endif
         // Include the side margins when painting the markers and their guides.
         if (!empty(margins)) { layer_->_clip_area = margins; markers(); }

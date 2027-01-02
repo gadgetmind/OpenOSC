@@ -1,7 +1,10 @@
 #include "openosc/scpi/engine.hpp"
 #include "openosc/acquisition/record_depths.hpp"
 #include "openosc/storage/layout.hpp"
+#include "openosc/ui/scope/cvbs_profile.hpp"
+#include "openosc/ui/scope/cvbs_picture_counter.hpp"
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <strings.h>
 
@@ -53,6 +56,73 @@ uint8_t *Engine::claimStage(const void *owner) {
 void Engine::releaseStage(const void *owner) { for (auto &o : stageOwners) if (o == owner) o = nullptr; }
 bool Engine::systemCommand(const Command &c) {
     const auto match = [&](const char *pattern) { return Header::matches(c.header, pattern); };
+#if OPENOSC_CVBS_FLOW_TRACE
+    const bool flowControl=match("SYSTem:CVBS:TRACE"), flowEntry=match("SYSTem:CVBS:TEVent"), flowCount=match("SYSTem:CVBS:TCOunt");
+    if(flowControl || flowEntry || flowCount) {
+        using namespace plot::cvbs_flow;
+        const auto at=now(); trace.poll(at.ms);
+        if(flowControl && c.query) {
+            if(*c.argument) { error(-108,true); return true; }
+            reply("ACTIVE=%u,START=%u,END=%u,DURATION=%u,FIRST=%u,TOTAL=%u,HZ=%u,STOP=%u,EVENTS=%u,REASONS=%u",
+                unsigned(trace.active()),unsigned(trace.started()),unsigned(trace.active()?at.ms:trace.stopped()),
+                unsigned(trace.duration()),unsigned(trace.first()),unsigned(trace.total()),unsigned(trace.hz()),unsigned(trace.stopReason()),
+                unsigned(Event::Count),unsigned(Reason::Count));
+            return true;
+        }
+        double number;
+        if(!argument(c,number)) return true;
+        if(!std::isfinite(number) || number<0 || number>4294967295.0 || number!=uint32_t(number)) { error(-222,c.query); return true; }
+        const uint32_t value=uint32_t(number);
+        if(flowControl) {
+            if(value>60) error(-222);
+            else if(value) trace.start(at.ms,value*1000);
+            else trace.stop(at.ms);
+        } else if(!c.query) error(-108);
+        else if(trace.active()) error(-221,true); // Freeze before export; queries never copy live slots.
+        else if(flowCount) {
+            if(value>=unsigned(Event::Count)+unsigned(Reason::Count)) error(-222,true);
+            else reply("%u,%u",unsigned(value),unsigned(value<unsigned(Event::Count)?trace.count(Event(value)):trace.count(Reason(value-unsigned(Event::Count)))));
+        } else {
+            Trace::Entry a,b;
+            if(!trace.entry(value,a)) error(-222,true);
+            else if(trace.entry(value+1,b))
+                reply("%u,%u,%u,%u,%u,%u,%u,%u;%u,%u,%u,%u,%u,%u,%u,%u",
+                    unsigned(value),unsigned(a.ms),unsigned(a.tick),unsigned(a.sequence),unsigned(a.event),unsigned(a.detail),unsigned(a.a),unsigned(a.b),
+                    unsigned(value+1),unsigned(b.ms),unsigned(b.tick),unsigned(b.sequence),unsigned(b.event),unsigned(b.detail),unsigned(b.a),unsigned(b.b));
+            else reply("%u,%u,%u,%u,%u,%u,%u,%u",unsigned(value),unsigned(a.ms),unsigned(a.tick),unsigned(a.sequence),unsigned(a.event),unsigned(a.detail),unsigned(a.a),unsigned(a.b));
+        }
+        return true;
+    }
+#endif
+#if OPENOSC_CVBS_PROFILE
+    const bool cadence=match("SYSTem:CVBS:CADence"), last=match("SYSTem:CVBS:LAST");
+    const bool pipeline=match("SYSTem:CVBS:PIPEline");
+    if (cadence || last || pipeline) {
+        if (!c.query) { error(-109); return true; }
+        if (*c.argument) { error(-108,true); return true; }
+        // Read accounting only: no frame lease, redraw, capture, or reset.
+        const auto &trace=plot::cvbs_profile::cadence;
+        const auto &w=trace.window(); const auto &n=w.counts;
+        if (cadence) reply("RUN=%u,WIN=%u,MS=%u,FPS=%u/%u,A=%u,P=%u,D=%u,G=%u,F=%u,R=%u,S=%u,O=%u,V=%u/%u/%u,I=%u/%u",
+            unsigned(trace.collecting()),unsigned(w.number),unsigned(w.milliseconds),unsigned(trace.fpsFrames()),unsigned(trace.fpsMs()),
+            unsigned(n.armed),unsigned(n.ready),unsigned(n.decoded),unsigned(n.good),unsigned(n.deferred),unsigned(n.rejected),
+            unsigned(n.shown),unsigned(n.overlap),unsigned(w.scheduled),unsigned(w.checked),unsigned(w.matched),
+            unsigned(w.gapMinMs),unsigned(w.gapMaxMs));
+        else if(pipeline) {
+            const auto &p=plot::cvbsPictures;
+            reply("READY=%u,DRAWN=%u,SUBMITTED=%u,COMPLETED=%u,PICTURES=%u",
+                unsigned(p.readyToken()),unsigned(p.drawnToken()),unsigned(p.submittedToken()),
+                unsigned(p.completedToken()),unsigned(p.pictures()));
+        } else {
+            const auto &r=trace.latest();
+            const bool timed=r.flags&plot::CvbsCadence::Timed;
+            reply("SEQ=%u,FLAGS=%u,TIMED=%u,ACQ=%u,QUEUE=%u,DECODE=%u,LCD=%u,TOTAL=%u,HZ=%u",
+                unsigned(r.sequence),unsigned(r.flags),unsigned(timed),unsigned(r.acquisitionMs),unsigned(r.queueMs),
+                unsigned(r.decodeMs),unsigned(r.lcdMs),unsigned(r.totalMs),unsigned(trace.hz()));
+        }
+        return true;
+    }
+#endif
     if (match("SYSTem:CAPabilities")) {
         if (!c.query) { error(-109); return true; }
         const auto instrument = backend_.instrumentFeatures();

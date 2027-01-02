@@ -1,3 +1,4 @@
+#include "openosc/ui/scope/cvbs_config.hpp"
 #include "openosc/gd32h737/hot_code.h"
 #include "openosc/acquisition/capture.hpp"
 #include "openosc/acquisition/capture_faults.hpp"
@@ -112,7 +113,7 @@ void CaptureDma::abandon(DataStatus status) {
     if (quiesce(false)) { mailbox_.cancel(); status_ = status; }
 }
 bool CaptureDma::start(FrameMetadata metadata, const FrontendSettings &settings,const CaptureBuffer &buffer,bool rolling,
-                       int16_t triggerLevel,const TriggerSettings *trigger) {
+                       int16_t triggerLevel,const TriggerSettings *trigger,bool videoSync) {
     const uint32_t began=Board::milliseconds();
     const bool gated=trigger && !rolling;
     // A finite record fills the buffer exactly once; triggered and Roll records ring through it.
@@ -169,6 +170,16 @@ bool CaptureDma::start(FrameMetadata metadata, const FrontendSettings &settings,
     adcStopPending_ = false; // A new capture wants the ADC clock: no stop and restart in between.
     if (!quiesce(false))
         return false;
+    followCvbsAdcClock(TimerClock::apb2(),videoSync);
+    cvbsAdcClock.prepare(TimerClock::apb2(),timing.prescaler,timing.period,interleaved,rolling,videoSync);
+#if OPENOSC_ADC_TIMING_TEST
+#if OPENOSC_BOARD != 703 || defined(OPENOSC_GD32H737)
+#error ADC timing trial is restricted to the STM32 ZT703S
+#endif
+    const auto adcPlan=adcTimingTest.prepare(TimerClock::apb2(),timing.prescaler,timing.period,
+                                           interleaved,rolling,videoSync);
+    metadata.adcTiming=adcPlan.tag;
+#endif
     if (!buffer.split()) historyLease_.release();
     if (!clock_.running()) {
         GPIO_InitTypeDef gpio{};
@@ -189,10 +200,17 @@ bool CaptureDma::start(FrameMetadata metadata, const FrontendSettings &settings,
     const auto lanePeriod = [&](uint32_t step) { return SoftStart::period(timing.period * 4, timing.period, step) - 1; };
     if (soft) capture_dma::SampleTimer->CR1 = TIM_CR1_ARPE; // A step takes over at the timer's update.
     capture_dma::SampleTimer->ARR = lanePeriod(soft ? 1 : SoftStart::Steps);
-    capture_dma::SampleTimer->CCR1 = timing.laneCompare(0);
-    capture_dma::SampleTimer->CCR2 = timing.laneCompare(1);
-    capture_dma::SampleTimer->CCR3 = timing.laneCompare(2);
-    capture_dma::SampleTimer->CCR4 = timing.laneCompare(3);
+    const auto laneCompare=[&](unsigned lane) {
+#if OPENOSC_ADC_TIMING_TEST
+        return adcPlan.laneCompare(lane);
+#else
+        return timing.laneCompare(lane);
+#endif
+    };
+    capture_dma::SampleTimer->CCR1 = laneCompare(0);
+    capture_dma::SampleTimer->CCR2 = laneCompare(1);
+    capture_dma::SampleTimer->CCR3 = laneCompare(2);
+    capture_dma::SampleTimer->CCR4 = laneCompare(3);
     capture_dma::SampleTimer->CCMR1 = 0;
     capture_dma::SampleTimer->CCMR2 = 0;
     capture_dma::SampleTimer->CCER = 0;
@@ -214,6 +232,23 @@ bool CaptureDma::start(FrameMetadata metadata, const FrontendSettings &settings,
     rolling_=rolling; gated_=gated; frozen_=false; forced_=false;
     requestedSamples_=metadata.samples;
     if (gated_) { metadata.ring=buffer.ringPoints(); trigger_=*trigger; } // Pre/post history rings through the buffer.
+#if OPENOSC_CVBS_CAPTURE_SYNC
+    videoSync_=videoSync && gated_ && trigger_.mode==TriggerMode::Auto &&
+               trigger_.type==TriggerType::Edge && cvbsCaptureSync.accepts(metadata);
+    if (videoSync_) {
+        metadata.samples=cvbsCaptureSync.windowPoints(metadata,now());
+        if (metadata.samples<requestedSamples_) metadata.budgetShort=true;
+        requestedSamples_=metadata.samples;
+        // Settled context before V; the guarded 360 MHz half-slot trial trims
+        // only unused prehistory. This local gate configuration does not
+        // change the user's trigger or acquisition settings.
+        trigger_.position=cvbsCaptureSync.triggerPosition(metadata,SystemCoreClock);
+        trigger_.holdoffUs=0;
+    }
+    videoSync=videoSync_;
+#else
+    (void)videoSync;
+#endif
     metadata_ = metadata;
     buffer_ = buffer;
     for (auto &cycle:cycles_) cycle=0;
@@ -232,13 +267,13 @@ bool CaptureDma::start(FrameMetadata metadata, const FrontendSettings &settings,
     // Slack on both sides of the event: the edge the record is cut at (TriggerRecord::select) need not
     // be the crossing the comparator fired on.
     const auto slack = [&](bool retry) {
-        return gated_ && !trigger_.videoSearchMs() ? TriggerRecord::slack(requestedSamples_,buffer.capacityPoints(),
+        return gated_ && !videoSync && !trigger_.videoSearchMs() ? TriggerRecord::slack(requestedSamples_,buffer.capacityPoints(),
             SamplePlan::headroom(buffer,pointRate.numerator/pointRate.denominator),retry) : 0;
     };
     const uint32_t preSlack=slack(false);
     slack_=retryEdge ? slack(true) : preSlack;
     if (gated_ && !gate_.prepare(trigger_,metadata.samplesPerSecond,requestedSamples_,
-                                frontend_.unsettledMs(Board::milliseconds()),preSlack,slack_)) {
+                                frontend_.unsettledMs(Board::milliseconds()),preSlack,slack_,videoSync)) {
         captureFault(1U << 18);
         if (freshHistory) historyLease_.release();
         if (freshDma) lease_.release();

@@ -11,6 +11,7 @@
 #if !defined(OPENOSC_LITE)
 #include "openosc/ui/scope/waterfall.hpp"
 #include "openosc/ui/scope/eye.hpp"
+#include "openosc/ui/scope/cvbs_poc.hpp"
 #endif
 #include "openosc/acquisition/analysis.hpp"
 #if !defined(OPENOSC_LITE)
@@ -152,6 +153,7 @@ public:
     // The foreground image replaces the history. Reproject even a held trace when it returns.
     uint8_t *lendHistory(bool enable) {
         dirty_ = true;
+        if (isCvbs(options_.mode) && storage_.persistence.borrowed() != enable) cvbs_poc::reset();
         return storage_.persistence.lend(enable);
     }
 #endif
@@ -168,7 +170,16 @@ public:
     bool effectiveMean(unsigned trace) const { return trace < 3 && storage_.traces[trace].mean; }
     Statistics &statistics() { return statistics_; }
     const Statistics &statistics() const { return statistics_; }
-    bool needsFrame() const { return dirty_; }
+    // A failed held record is still processed: retry only after an invalidation
+    // or new input. Live capture keeps its existing recovery behaviour.
+    bool needsFrame() const {
+#if defined(OPENOSC_LITE)
+        return dirty_;
+#else
+        return dirty_ || (isCvbs(options_.mode) &&
+        ((!held_ && !cvbs_poc::valid()) || cvbsRevision_!=cvbs_poc::revision()));
+#endif
+    }
     bool hasFrame() const { return valid_; }
 #if !defined(OPENOSC_LITE)
     bool hasReference() const { return reference_; }
@@ -308,6 +319,7 @@ private:
 #else
     bool valid_ = false, dirty_ = true, reference_ = false, held_ = false;
     uint32_t heldAt_ = 0;
+    uint32_t cvbsRevision_ = 0; // Decoder invalidation consumed by the last attempt.
 #endif
     AdaptiveChoice adaptive_[2]; // Reduction::Adaptive, per input channel (GitHub #215).
 #if !defined(OPENOSC_LITE)

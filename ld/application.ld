@@ -74,6 +74,7 @@ SECTIONS {
        on STM32 they also live here. Each owner initializes its own storage. */
     .plugin_arena (NOLOAD) : ALIGN(32) { *(.plugin_arena .plugin_arena.*) } > AXI
     .gd32_column_means (NOLOAD) : ALIGN(4) { *(.gd32_column_means) } > AXI
+    .cvbs_trace (NOLOAD) : ALIGN(32) { _scvbs_trace = .; KEEP(*(.cvbs_trace)) . = ALIGN(8); _ecvbs_trace = .; } > AXI
     .acquisition (NOLOAD) : { . = ALIGN(32); KEEP(*(.acquisition)) } > AHB
     .generator (NOLOAD) : { . = ALIGN(32); KEEP(*(.generator)) } > SRAM4
     .settings_workspace (NOLOAD) : { . = ALIGN(32); KEEP(*(.settings_workspace)) . = ALIGN(32); } > SRAM4
@@ -139,6 +140,7 @@ SECTIONS {
            "ITCM: decoder, trace ring, Glow silhouette, Bode session, SCPI measure and DMM session recorder exceed usable RAM")
     ASSERT(SIZEOF(.capture_trial) == 16384, "The AutoSetup trial area must be AXI SRAM")
     ASSERT(SIZEOF(.capture_nodes) == 960, "MDMA history nodes must be AXI SRAM")
+    ASSERT(SIZEOF(.cvbs_trace) <= 12800, "CVBS diagnostic ring exceeds its bounded workspace")
     ASSERT(SIZEOF(.plugin_arena) <= (LENGTH(AHB) == 32K ? 8K : 132K), "Plugin storage exceeds its AXI SRAM budget")
     ASSERT(__openosc_image_end <= __openosc_flash_end, "Application exceeds Flash reservation")
 }

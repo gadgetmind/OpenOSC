@@ -41,6 +41,8 @@ public:
         : layer_(layer), frame_(frame), area_(plotArea(frame, model.options())), model_(model), palette_(palette), inlineScales_(inlineScales),
           trigger_(trigger), bottomInset_(bottomInset), counterHeight_(counterHeight), noteHeight_(noteHeight) {}
     void draw();
+    // Reuse the decoded preview at another size, without projecting or decoding again.
+    static void cvbsPicture(lv_layer_t *layer, const lv_area_t &area);
     static lv_area_t plotArea(const lv_area_t &frame, const Options &options) {
         const auto fitted = PlotFrame::fit(PlotFrame::plotWidth(lv_area_get_width(&frame)),
                                            PlotFrame::plotHeight(lv_area_get_height(&frame)), options.usesSquareGrid());
@@ -67,6 +69,7 @@ private:
     [[gnu::noinline]] void harmonicMarkers();
     [[gnu::noinline]] void waterfall(); // The FFT waterfall's rows, sweep marker and frequency strip (GitHub #571).
     [[gnu::noinline]] void eye();       // The eye diagram's planes, mask, status and strip (eye_drawing.cpp).
+    [[gnu::noinline]] void cvbs();
 #endif
 #if OPENOSC_PLUGINS
     // What a plugin adds to a time view (PluginLayer, plugin_drawing.cpp): its curve and its marks.

@@ -24,26 +24,29 @@ void ApplicationView::properties(const ui::PropertyList &properties, const ui::P
     if (mode_ == MeasurementMode::Oscilloscope) host_.parameters().select(key >= 0 ? unsigned(key) : 3);
     else if (mode_ == MeasurementMode::Generator) host_.parameters().select(key >= 0 ? unsigned(key) : 2);
     // The panel's notice over its rows: one line in IBM Plex 12, else the condensed 11, else up to three
-    // lines (the rows move down and show one fewer). Never cut; one longer still is reported.
+    // lines (the rows move down and show one fewer). A short list without a preview has room for
+    // five notice lines while retaining all three action rows. Never cut; overflow is reported.
     const auto *draft = properties.preview();
     const bool previewChoice = draft && navigator.mode() == ui::PropertyNavigator::Mode::Choice;
+    const bool below=properties.noticeAfterRows();
     int noticeHeight = 0;
     if (!previewChoice && properties.notice()) {
         constexpr int Width = 282, Line = 16;
-        auto *notice = menuContent_.text(menu_, "", 10, 29);
+        const int limit = (below ? 4 : !draft && properties.count() <= 3 ? 5 : 3) * Line;
+        auto *notice = menuContent_.text(menu_, "", 10, below ? 34+26*properties.count() : 29);
         const auto candidates = ui::TextCandidates::of(properties.notice());
         auto policy = ui::TextPolicy::faces(font(12), font(11));
         policy.wrap = policy.critical = true;
         auto choice = ui::TextFit::choose(candidates, policy, Width, Line);
-        if (!choice.fits()) choice = ui::TextFit::choose(candidates, policy, Width, 3 * Line);
-        ui::TextDiagnostics::report("Panel.notice", candidates, policy, choice, Width, 3 * Line);
+        if (!choice.fits()) choice = ui::TextFit::choose(candidates, policy, Width, limit);
+        ui::TextDiagnostics::report("Panel.notice", candidates, policy, choice, Width, limit);
         ui::TextFit::apply(notice, choice);
-        noticeHeight = std::max(Line, std::min(3 * Line, choice.height));
+        noticeHeight = std::max(Line, std::min(limit, choice.height));
         lv_obj_set_size(notice, Width, noticeHeight);
         lv_obj_set_style_text_color(notice,lv_color_hex(menuPalette_.secondary),0);
     }
-    const unsigned visible = draft ? 3 : noticeHeight > 16 ? 3 : noticeHeight ? 4 : 5;
-    const ui::PropertyRows rows{noticeHeight ? 34 + noticeHeight : 30, 26, 25, visible, properties.pairedHeader()};
+    const unsigned visible = below ? 3 : draft ? 3 : noticeHeight > 16 ? 3 : noticeHeight ? 4 : 5;
+    const ui::PropertyRows rows{!below && noticeHeight ? 34 + noticeHeight : 30, 26, 25, visible, properties.pairedHeader()};
     char page[24];
     std::snprintf(page,sizeof page,"%u/%u",rows.page(navigator.row()) + 1, properties.count() ? rows.page(properties.count() - 1) + 1 : 1);
     auto *counter = menuContent_.text(menu_, page, 252, 7);

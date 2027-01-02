@@ -8,6 +8,9 @@
 #include "openosc/ui/scope/trace_move.hpp"
 #include "openosc/ui/screens/screen_layout.hpp"
 #include "openosc/usb/instrument_usb.hpp"
+#if !defined(OPENOSC_LITE)
+#include "openosc/application/plugin_capture.hpp"
+#endif
 #include <cstring>
 #include <type_traits>
 
@@ -148,6 +151,9 @@ bool ApplicationController::applyScope(const ScopeRequest &request, uint32_t now
         : mode == ScopeApply::StageIfHeld && data_.scopeHeld() ? data_.stageScope(request) : data_.configureScope(request);
     if (!applied) return false;
     const auto &active = data_.scopeRequest();
+#if !defined(OPENOSC_LITE)
+    cvbsMemory_.observe(pluginCapture_ ? pluginCapture_->restored(active) : active);
+#endif
     if (uiReady_ && (active.trigger.channel != previousTrigger.channel || active.trigger.mode != previousTrigger.mode))
         view_.waveform().triggerLimit(0);
     triggerFollow_.observe(triggerPlace(active));

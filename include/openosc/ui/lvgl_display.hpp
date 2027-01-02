@@ -16,6 +16,8 @@ public:
     void showCustomBootSplash(Filesystem &filesystem);
     bool initialize();
     void render();
+    // Foreground only: acknowledge a finished flip, without waiting or drawing.
+    void pollCompletion(uint32_t now) { if(!bootShowing_ && !waking_ && !frozen_) complete(now); }
     void enabled(bool enabled);
     void settle();
     // The foreground can lend the back buffer to the image viewer or a screen

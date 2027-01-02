@@ -75,11 +75,44 @@ void test_the_eye_keeps_its_pages() {
     TEST_ASSERT_EQUAL_UINT(1, pages.eyePage());
 }
 
+void test_cvbs_pages_and_return_to_cursor_readouts() {
+    FooterPages pages;
+    pages.plan(readouts(true), Both, false, true, false, Time);
+    pages.next();
+    pages.plan(readouts(true), Both, false, true, false, 0, false, true);
+    kinds(pages, {Kind::Cvbs, Kind::Cvbs, Kind::Scales});
+    TEST_ASSERT_EQUAL_UINT(0, pages.cvbsPage());
+    pages.next();
+    TEST_ASSERT_EQUAL_UINT(1, pages.cvbsPage());
+    TEST_ASSERT_EQUAL_UINT8(FooterPages::Empty, pages.cell(0).slot);
+    pages.next();
+    TEST_ASSERT_EQUAL_UINT(unsigned(Kind::Scales),unsigned(pages.kind()));
+    pages.next();
+    TEST_ASSERT_EQUAL_UINT(0,pages.page());
+    pages.plan(readouts(true), Both, false, true, false, Time);
+    kinds(pages, {Kind::Cursors, Kind::Readouts, Kind::Readouts, Kind::Scales});
+    TEST_ASSERT_EQUAL_UINT(0, pages.page());
+}
+
+void test_plugin_and_cvbs_page_ownership() {
+    FooterPages pages;
+    pages.plan(readouts(true), Both, true, true, false, Time, true);
+    kinds(pages, {Kind::Cursors, Kind::Spectrum, Kind::Readouts, Kind::Readouts, Kind::Plugin});
+    TEST_ASSERT_EQUAL(int(Kind::Plugin), int(pages.kind()));
+    pages.plan(readouts(true), Both, true, true, false, 0, true, true);
+    kinds(pages, {Kind::Cvbs, Kind::Cvbs, Kind::Scales});
+    pages.plan(readouts(true), Both, false, true, false, 0, true);
+    kinds(pages, {Kind::Readouts, Kind::Readouts, Kind::Scales, Kind::Plugin});
+    TEST_ASSERT_EQUAL(int(Kind::Plugin), int(pages.kind()));
+}
+
 int main(int, char **) {
     UNITY_BEGIN();
+    RUN_TEST(test_plugin_and_cvbs_page_ownership);
     RUN_TEST(test_the_cursors_page_leads);
     RUN_TEST(test_switching_a_pair_shows_it);
     RUN_TEST(test_switching_them_off_keeps_the_page);
     RUN_TEST(test_the_eye_keeps_its_pages);
+    RUN_TEST(test_cvbs_pages_and_return_to_cursor_readouts);
     return UNITY_END();
 }

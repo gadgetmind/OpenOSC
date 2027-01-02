@@ -1,4 +1,5 @@
 #pragma once
+#include "openosc/ui/scope/cvbs_system.hpp"
 #include <cstdint>
 #include "openosc/acquisition/spectrum.hpp"
 
@@ -13,7 +14,15 @@ constexpr int16_t Missing = -32768;
 constexpr uint16_t InfinitePersistence=65535;
 // Waterfall (GitHub #571): the FFT's history, one row per record. Eye: the eye diagram (EyeOptions,
 // docs/EYE_DIAGRAM.md). The values are stored and listed in this order: a new view goes last.
-enum class Mode : uint8_t { Time, XY, Spectrum, SpectrumOverlay, Waterfall, Eye };
+enum class Mode : uint8_t { Time, XY, Spectrum, SpectrumOverlay, Waterfall, Eye, Cvbs };
+inline constexpr bool isCvbs(Mode mode) {
+#if defined(OPENOSC_LITE)
+    (void)mode;
+    return false;
+#else
+    return mode == Mode::Cvbs;
+#endif
+}
 enum class Style : uint8_t { Vectors, Points, Envelope };
 enum class Grid : uint8_t { Full, Major, Axes, None };
 enum class DelayLabel : uint8_t { Off, Auto, Always, Count };
@@ -251,7 +260,11 @@ struct Options {
     static constexpr uint8_t MaximumZoomOut = 64;
     bool lockTrigger = true, showTrigger = true, showZero = true, glow = false, peakHold = false,
          showScale = true, showGeneratorDetails = true;
-    bool triggerLinesOnFocus = false; // Restrict the dashed guides to F3, keeping the edge markers (#625).
+    // Share one option byte so adding a source does not enlarge the fixed SRAM4 theme slots.
+    bool triggerLinesOnFocus : 1; // Restrict dashed guides to F3, keeping edge markers (#625).
+    uint8_t cvbsChannel : 2; // Physical input, independent of Eye/FFT and trace selection.
+    uint8_t cvbsSystem : 4; // Includes SECAM (8); still shares the same option byte.
+    constexpr Options() : triggerLinesOnFocus(false), cvbsChannel(0), cvbsSystem(0) {}
     uint8_t eyePacked2 = 0;
     // The time/div a held record is shown at: the next capture's, chosen in HOLD (issue #7), so the
     // held view shows what RUN will use. 0: the record's own. View only, never the record's metadata.

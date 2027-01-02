@@ -1,96 +1,97 @@
-# OpenOSC<a href="https://github.com/bve/OpenOSC/releases"><img src="https://github.com/bve/OpenOSC/raw/refs/tags/download-badges/downloads-total.svg" alt="Total release downloads" align="absmiddle" hspace="8"></a>
+# OpenOSC CVBS
 
-<p align="center">
-  <a href="https://trendoday.com/github/repo/bve/openosc"><picture>
-    <source media="(max-width: 540px) and (prefers-color-scheme: dark)" srcset="https://trendoday.com/badge/github/repo/bve/openosc.svg?theme=dark" width="250">
-    <source media="(max-width: 540px)" srcset="https://trendoday.com/badge/github/repo/bve/openosc.svg?theme=light" width="250">
-    <source media="(prefers-color-scheme: dark)" srcset="https://trendoday.com/badge/github/repo/bve/openosc.svg?theme=dark">
-    <img src="https://trendoday.com/badge/github/repo/bve/openosc.svg?theme=light" width="32%" alt="Trendoday Rising · Daily"></picture></a>
-  <a href="https://upstar.dev/r/bve/OpenOSC"><picture>
-    <source media="(max-width: 540px) and (prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/bve/OpenOSC/rank-card-dark.svg" width="250">
-    <source media="(max-width: 540px)" srcset="https://upstar.dev/badge/bve/OpenOSC/rank-card.svg" width="250">
-    <source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/bve/OpenOSC/rank-card-dark.svg">
-    <img src="https://upstar.dev/badge/bve/OpenOSC/rank-card.svg" width="32%" alt="Upstar · This week in Embedded"></picture></a>
-  <a href="https://upstar.dev/t/embedded/week/2026-11-23"><picture>
-    <source media="(max-width: 540px) and (prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/bve/OpenOSC/award/embedded-dark.svg" width="250">
-    <source media="(max-width: 540px)" srcset="https://upstar.dev/badge/bve/OpenOSC/award/embedded.svg" width="250">
-    <source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/bve/OpenOSC/award/embedded-dark.svg">
-    <img src="https://upstar.dev/badge/bve/OpenOSC/award/embedded.svg" width="32%" alt="Upstar · #3 Riser of the Week in Embedded, November 23–29, 2026"></picture></a>
-</p>
+See the picture, identify the signal, and diagnose composite-video sources directly
+on your oscilloscope—from old games consoles and cameras to vintage TV equipment.
 
-Open-source firmware for the **ZT703S** and **ZT706S** handheld oscilloscope multimeters.
+**CVBS 1.2** adds a dedicated **CVBS view** to **OpenOSC v0.24.9 (FULL)**.
+It is intended as a diagnostic video monitor, with live pictures and signal
+information, rather than a replacement for a television.
 
-[**Install OpenOSC**](https://github.com/bve/OpenOSC/wiki/Installation) · [Stable release](https://github.com/bve/OpenOSC/releases/latest) · [Pre-releases](https://github.com/bve/OpenOSC/releases) · [User guide](https://github.com/bve/OpenOSC/wiki) · [Discussions](https://github.com/bve/OpenOSC/discussions)
+**[Firmware downloads](https://github.com/gadgetmind/OpenOSC/releases/tag/cvbs-1.2)** ·
+**[CVBS guide](docs/CVBS_VIEW.md)** ·
+**[Discussion](https://github.com/gadgetmind/OpenOSC/discussions)** ·
+**[OpenOSC documentation](https://github.com/bve/OpenOSC/wiki)**
 
-<a name="screenshots"></a>
-<a href="https://github.com/bve/OpenOSC/wiki/Screenshot-Gallery"><img src=".github/images/scope.png" width="32%" alt="Two-channel oscilloscope"></a>
-<a href="https://github.com/bve/OpenOSC/wiki/Screenshot-Gallery#multimeter"><img src=".github/images/multimeter-charge.png" width="32%" alt="Multimeter with charge counter"></a>
-<a href="https://github.com/bve/OpenOSC/wiki/Screenshot-Gallery#signal-generator"><img src=".github/images/generator.png" width="32%" alt="Signal generator"></a>
+## What it supports
 
-[View the screenshot gallery](https://github.com/bve/OpenOSC/wiki/Screenshot-Gallery) · [Controls](https://github.com/bve/OpenOSC/wiki/Controls) · [Menu map](https://github.com/bve/OpenOSC/wiki/Menu-Map) · [Ko-fi blog](https://ko-fi.com/val23/posts) · [Support the project](#support-the-project)
+- **PAL and NTSC colour**, including NTSC-J, PAL-60, NTSC4.43, PAL-M and PAL-N.
+- **SECAM-625 colour** using line identification.
+- **405/50 System A and 819/50 System E monochrome**, plus 240p/288p signals.
+- **CH1 or CH2**, automatic colour-system detection and manual selection.
+- **Mono Fast, Mono HQ, Colour Fast and Colour HQ**, with Colour HQ the default.
+- **Full-screen picture**, live timing/scan information and a fresh-picture FPS counter.
+- **Picture-position controls** to centre sources with different timing or framing.
 
-> [!WARNING]
-> **OpenOSC is in active development.** You install the firmware at your own risk.
->
-> The USB port shares ground with the measurement inputs. Read the [USB precautions](https://github.com/bve/OpenOSC/wiki/USB-and-Remote-Mode) before connecting a computer.
+HQ favours fine detail and a steady picture; Fast favours responsiveness. Fast can
+still show thin horizontal lines changing as it captures alternate interlaced
+fields. Choose HQ when this is distracting.
 
-## Features
+## Install and start
 
-| Instrument | What you can do |
-| --- | --- |
-| [Oscilloscope](https://github.com/bve/OpenOSC/wiki/Oscilloscope) | Capture two channels with up to 512K points. Read a current clamp (100, 10 or 1 mV/A) in amperes. Use [MATH](docs/SCOPE_MATH.md) to combine or filter signals. Explore Phosphor, FFT and waterfall views or run a [Bode sweep](https://github.com/bve/OpenOSC/wiki/Bode-Analyzer). |
-| [Protocol decoders](https://github.com/bve/OpenOSC/wiki/Protocol-Decoders) | Inspect buses including UART, CAN FD, I²C, I3C, SMBus, SWD, cJTAG and [MIDI](docs/DECODER_MIDI.md). Export events to CSV. |
-| [Multimeter](https://github.com/bve/OpenOSC/wiki/Multimeter) | Measure temperature, charge, 4–20 mA loops and current with a [clamp](docs/DMM_CURRENT_CLAMP.md). [Check parts against limits](docs/DMM_QC_CHECK.md), record readings and review sessions on the device. |
-| [Signal generator](https://github.com/bve/OpenOSC/wiki/Signal-Generator) | Generate standard waveforms, play a custom sample table or [clone a signal from Scope](docs/WAVEFORM_CLONE.md). |
-| [Plugins](https://github.com/bve/OpenOSC/wiki/Plugins) | Load a plugin from SPI Flash under **Settings → Plugins**. STM32 and GD32H737 use the same files. See [device support and the C guide](docs/PLUGINS.md), [experimental extensions for Measurements, MATH and Decoder](docs/PLUGIN_EXTENSIONS.md) and [example source code](sdk/plugins/examples). |
-| [Remote control](https://github.com/bve/OpenOSC/wiki/USB-and-Remote-Mode) | Use [SCPI](https://github.com/bve/OpenOSC/wiki/SCPI-Reference) and [client apps](https://github.com/bve/OpenOSC/wiki/Third-Party-Applications) over USB or an optional [ESP32-C3 or ESP32-S3](https://github.com/bve/OpenOSC/wiki/Mod-ESP32-C3-Wireless-Module). |
+The supplied `.OSC` is **English-only, for the ZT703S**. With OpenOSC already
+installed, copy it to `/openosc/UPDATE` and install through Recovery. For initial
+OpenOSC installation, follow the [upstream guide](https://github.com/bve/OpenOSC/wiki/Installation).
 
-[Where settings moved](https://github.com/bve/OpenOSC/wiki/Menu-Map#moved-settings) · [Compare stable and pre-release features](https://github.com/bve/OpenOSC/wiki/Releases-and-Versioning)
+1. Connect the composite signal to **CH1 or CH2**.
+2. Open **Analyze → Display → View → CVBS**.
+3. Select the connected channel, leave **System** on **Auto**, and choose **Enable**.
+4. Resume acquisition if the scope is on HOLD.
 
-## Installation
+Enable sets **1X, 500 mV/div, 500 µs/div, 512K points and Longer
+record**, with only the selected channel enabled. Match the probe factor to your
+physical connection. Reopen the same setup menu and choose **Apply** to restore
+these settings if needed. CVBS works with the supported CPU clock modes and
+does not change your clock selection.
 
-<a name="how-it-works"></a>
-<a name="step-1-install-the-recovery-bootloader-standard-update"></a>
-<a name="optional-back-up-the-factory-block"></a>
-<a name="step-2-install-the-openosc-firmware-through-recovery"></a>
+Leaving CVBS restores the previous Record memory and Deep memory settings for
+that powered session, unless you subsequently edited them yourself.
 
-- **First install** — Follow the [two-step guide](https://github.com/bve/OpenOSC/wiki/Installation) for your model. Install Recovery (`.ZTK`) through the factory updater, then the application (`.OSC`) through Recovery. The [factory block backup](https://github.com/bve/OpenOSC/wiki/Installation#optional-back-up-the-boot-block) is optional.
-- **Already running OpenOSC** — See [Updating](https://github.com/bve/OpenOSC/wiki/Updating). Choose the standalone English `.OSC` or extract your model and [language](https://github.com/bve/OpenOSC/wiki/Updating#choose-a-language) from the localized ZIP.
+## Controls
 
-<a name="going-back-to-the-stock-firmware"></a>
+| Key | In CVBS view |
+|---|---|
+| **F1** | Toggle full-screen picture |
+| **F2** | Cycle colour system; use this if Auto chooses incorrectly |
+| **F3** | Cycle the four picture-quality modes |
+| **REL / short power press** | Cycle signal information |
+| **HOLD** | Freeze or resume capture |
+| **Auto Range** | Disabled, including long press |
+| **Arrows** | Fine picture-position trim; hold to repeat |
+| **L+R / U+D** | Reset horizontal / vertical position |
 
-OpenOSC keeps the factory bootloader and factory calibration intact. [Return to stock firmware](https://github.com/bve/OpenOSC/wiki/Installation#going-back-to-the-stock-firmware) · [Troubleshooting](https://github.com/bve/OpenOSC/wiki/Troubleshooting)
+Position adjustments last for the session; **Enable/Apply** resets both axes.
+See the [position guide](docs/CVBS_POSITION.md) for limits and details.
 
-<a name="copying-screenshots"></a>
-<a name="custom-startup-image"></a>
+A `*` beside a colour mode means fallback to monochrome. HQ's `/1` indicates a
+preferred interlaced field; `?` indicates a fallback picture. Confirmed progressive
+signals omit the field suffix. “Waiting for field” means no usable field was
+found—not necessarily that no electrical signal is present.
 
-[Copy screenshots](https://github.com/bve/OpenOSC/wiki/Screenshots-and-Captures) · [Customize the startup image](https://github.com/bve/OpenOSC/wiki/Files-on-the-Device#custom-startup-image) · [Settings](https://github.com/bve/OpenOSC/wiki/Settings-Menu)
+## Testing and limitations
 
-## Building
+Tested on a ZT703S with a PAL camera and a multi-format test-pattern generator.
+Results from other sources and hardware are welcome. This is a diagnostic
+preview, not a calibrated video analyser.
 
-Run `pio run` from the repository root with [PlatformIO](https://platformio.org/). See [Building](https://github.com/bve/OpenOSC/wiki/Building) for targets and outputs, [Translating](docs/TRANSLATING.md) for languages and [Architecture](https://github.com/bve/OpenOSC/wiki/Architecture-Overview) for the source layout. The first FULL application build needs internet access to download the [plugin engine](vendor/wamr/README.md).
+NTSC-J needs manual selection because Auto cannot reliably distinguish its black
+level from NTSC-M. PAL-N denotes the 3.582056 MHz combination-N variant.
+SECAM field-identification-only sources and full interlaced-frame reconstruction
+are not supported. Picture rate depends on format, quality, clock and other scope
+activity; Fast trades some detail for speed.
 
-[OpenOSC LITE](docs/LITE.md) is an optional firmware configuration with the oscilloscope, multimeter and signal generator. It shares Recovery and calibration data with FULL.
+## Feedback and recordings
 
-## Contributing
+Use [Discussions](https://github.com/gadgetmind/OpenOSC/discussions) for questions,
+ideas and test results—no issue or PR is required. Include the firmware filename,
+scope model, CPU/ADC mode, input format, selected channel and quality mode.
 
-[Report a bug](https://github.com/bve/OpenOSC/issues/new/choose) · [Contribution guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md)
+For a RAW recording, use **Enable/Apply**, resume capture, then press **HOLD** and
+save the RAW while still in CVBS view. The settings above should be used; changing
+settings after HOLD does not alter an existing recording. Share non-personal test
+patterns wherever possible.
 
-<a name="releases"></a>
-<a name="retro-gaming"></a>
-<a name="other-devices"></a>
+Thanks to the OpenOSC contributors and Nikonist, whose EYE view informed the
+capture and shared-memory approach. General scope operation is covered by the
+[upstream project](https://github.com/bve/OpenOSC).
 
-[FAQ and other devices](https://github.com/bve/OpenOSC/wiki/FAQ) · [OpenOSC-RetroGo](https://github.com/bve/OpenOSC-RetroGo)
-
-## Support the project
-
-If OpenOSC is useful to you, you can [support its development](https://github.com/bve/OpenOSC/wiki/Support-the-project) with a donation.
-
-- [Ko-fi](https://ko-fi.com/val23)
-- [Liberapay](https://liberapay.com/Val23)
-
-## License
-
-<a name="third-party-components"></a>
-
-[GNU GPL v3.0](LICENSE). [Third-party components](https://github.com/bve/OpenOSC/wiki/Building#third-party-components) retain their own licenses. Product names and trademarks belong to their respective owners. OpenOSC is independent of the device manufacturer.
+[GNU GPL v3.0](LICENSE). Third-party components retain their own licences.
