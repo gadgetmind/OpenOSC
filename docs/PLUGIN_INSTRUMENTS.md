@@ -1,6 +1,6 @@
 # Instrument extensions in ABI 0.5
 
-Use a Full development build and the SDK from the same checkout. The same package runs on
+Use OpenOSC FULL v0.24.9 or later and the SDK from the same firmware tag. The same package runs on
 ZT703S and ZT706S with STM32 and GD32H737. The device runs one Wasm module at a time.
 [UART presets](#uart-presets) are data files and can be applied while a module runs.
 

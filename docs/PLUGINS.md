@@ -22,10 +22,11 @@ Starting with [v0.24.8](https://github.com/bve/OpenOSC/releases/tag/v0.24.8), ex
 adds [extensions](PLUGIN_EXTENSIONS.md). Use the SDK from the same tag as the firmware.
 Existing 0.1 and 0.2 plugins still run.
 
-Development builds also support [foreground Scope streams](PLUGIN_STREAMS.md) with ABI 0.4.
+Starting with [v0.24.9](https://github.com/bve/OpenOSC/releases/tag/v0.24.9), FULL supports
+[foreground Scope streams](PLUGIN_STREAMS.md) with experimental ABI 0.4.
 This profile adds a 300 × 160 picture, native filtering and a temporary capture preset.
 Use the matching firmware and SDK. Firmware through v0.24.8 cannot load 0.4 packages.
-Development builds also support [instrument extensions](PLUGIN_INSTRUMENTS.md) with ABI 0.5.
+The same release adds [instrument extensions](PLUGIN_INSTRUMENTS.md) with experimental ABI 0.5.
 These add DMM rules, typed settings, Recorder input and configurable edge detection.
 You can use [UART presets](PLUGIN_INSTRUMENTS.md#uart-presets) without loading a module.
 The repository provides examples as source code. Firmware images contain no plugin packages.
@@ -71,7 +72,7 @@ and close the browser.
 
 ### Start a plugin at power-on
 
-Autostart is available in development builds of the Full firmware. Enable the plugin and try it
+Autostart is available in FULL starting with v0.24.9. Enable the plugin and try it
 first. At the bottom of its card, select
 **Autostart**, move from **Cancel** to **Enable** and press **MENU** on the instrument.
 To change the choice, enable another plugin and confirm the replacement under **Autostart**.
