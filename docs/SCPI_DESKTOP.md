@@ -294,6 +294,8 @@ continues to report the stored value until you save the new one.
 
 | Query | Result |
 | --- | --- |
+| `SYST:CAL:FACT:FORM?` | `policy,format` for the factory calibration read at boot. The default policy is `AUTO`. It recognizes `LONG`, `COMPACT`, `MKR` and `EXTENDED` (354 bytes). `AMBIGUOUS` uses the long layout. `INVALID` means the record failed validation. |
+| `SYST:CAL:FACT?` | `valid,crc,gain1,gain2,scale1,scale2`. The CRC is the decimal value of **ID CRC** in Recovery. Each gain is the stored word in hundredths (0 if unset). Each scale flag is 1 when the channel has a usable factory scale. |
 | `SYST:CAL:GAIN? <ch>,<V/div>` | `gain,enabled` for channel 1 or 2. The stored factor is 1 for an unmeasured range. When `enabled` is 1, the profile applies to both channels and all ranges. **Use factory gain** sets it to 0 and keeps the stored factors. |
 | `SYST:CAL:ZERO?` | `HARD` for hardware zero, `SOFT` for software zero or `FACT` for factory zero. Hardware zero takes precedence when both user profiles are enabled. |
 

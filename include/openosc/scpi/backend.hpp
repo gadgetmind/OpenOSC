@@ -213,8 +213,8 @@ public:
     // compact record); scale: whether the record gives the channel a scale.
     struct FactoryCalibration { bool valid = false; uint16_t identity = 0, gainWord[2] = {0, 0}; bool scale[2] = {false, false}; };
     virtual bool factoryCalibration(FactoryCalibration &) const { return false; }
-    // SYST:CAL:FACT:FORM?: the policy this boot read the record with (AUTO, LONG, COMPACT; not a later
-    // settings change) and the resolved format (LONG, COMPACT, AMBIGUOUS; INVALID without a record).
+    // SYST:CAL:FACT:FORM? reports the policy used at boot and the format resolved by the decoder.
+    // EXTENDED is detected in AUTO. An unreadable record returns INVALID.
     struct FactoryRecordReading { const char *policy = "AUTO", *format = "INVALID"; };
     virtual bool factoryRecordFormat(FactoryRecordReading &) const { return false; }
     // Loaded profiles, independent of the last calibration run. Keep the stored factor even when disabled.
